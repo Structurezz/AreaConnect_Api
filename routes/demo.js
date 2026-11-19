@@ -63,7 +63,12 @@ async function freeSlots() {
   const to = watToDate(keys[keys.length - 1], '23:59');
   const booked = await DemoBooking.find({ status: 'booked', start: { $gte: from, $lte: to } }, 'start end').lean();
   const busy = booked.map(b => ({ start: b.start, end: b.end }));
-  if (provider() === 'google') busy.push(...await gcal.getBusy(from, to));
+  // A Google outage (e.g. an expired refresh token) must not take the booking
+  // widget down — fall back to our own bookings.
+  if (provider() === 'google') {
+    try { busy.push(...await gcal.getBusy(from, to)); }
+    catch (err) { console.error('Demo calendar busy error:', err.response?.data || err.message); }
+  }
 
   for (const day of keys) {
     days[day] = days[day].filter(hhmm => {
@@ -188,12 +193,17 @@ router.post('/book', bookLimiter, async (req, res) => {
     let startLink = null;
     try {
       if (provider() === 'google') {
-        const event = await gcal.createMeetEvent({
-          start, end, summary: topic, description: details,
-          attendees: [{ email: HOST_EMAIL, responseStatus: 'accepted' }, { email, displayName: name }],
-        });
-        joinLink = event.meetLink;
-        Object.assign(booking, { meetingKey: event.id, joinLink });
+        // If Google fails the slot stays booked and the guest is told the link will follow.
+        try {
+          const event = await gcal.createMeetEvent({
+            start, end, summary: topic, description: details,
+            attendees: [{ email: HOST_EMAIL, responseStatus: 'accepted' }, { email, displayName: name }],
+          });
+          joinLink = event.meetLink;
+          Object.assign(booking, { meetingKey: event.id, joinLink });
+        } catch (err) {
+          console.error('Demo Meet event error:', err.response?.data || err.message);
+        }
       }
       await booking.save();
     } catch (e) {
