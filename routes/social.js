@@ -1,0 +1,298 @@
+// Admin Social page (super admins): upcoming Facebook / Instagram posts
+// (drafts prepared ahead by the scheduler), their images and captions, and
+// actions — edit the caption, change look / topic / format, reject, or post
+// now. Posted captions can be edited too (the change is pushed to Facebook).
+const express = require('express');
+const mongoose = require('mongoose');
+const SocialPost = require('../models/SocialPost');
+const { authenticate, authorize } = require('../middleware/auth');
+const P = require('../services/social/publisher');
+const { topicsFor } = require('../services/social/content');
+const { isFacebookConfigured, updatePostMessage } = require('../services/social/facebook');
+const { isInstagramEnabled, verifyMediaSig, toJpeg } = require('../services/social/instagram');
+const { suggestCaptions, CAPTION_PRESETS, isAiConfigured } = require('../services/social/ai');
+
+const router = express.Router();
+
+// Instagram fetches post images from here (it won't take an upload). No
+// login: the link is signed per post, so only posts we've handed to
+// Instagram can be fetched. Served as JPEG, the only photo type it accepts.
+router.get('/ig/:id/:file', async (req, res) => {
+  try {
+    const [sig, ext] = String(req.params.file).split('.');
+    if (ext !== 'jpg' || !mongoose.isValidObjectId(req.params.id) || !verifyMediaSig(req.params.id, sig)) return res.status(404).end();
+    const row = await SocialPost.findById(req.params.id).select('+image').lean();
+    if (!row?.image) return res.status(404).end();
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' }).send(toJpeg(Buffer.from(row.image.buffer || row.image)));
+  } catch (err) {
+    console.error('[social] ig media', err.message);
+    res.status(500).end();
+  }
+});
+
+router.use(authenticate, authorize('super_admin'));
+
+const who = (req) => req.user?.email || 'admin';
+const fail = (res, err, status = 500) => {
+  if (status === 500) console.error('[social]', err.message);
+  res.status(status).json({ message: err.message || 'Something went wrong' });
+};
+const EDITABLE = ['draft', 'rejected', 'failed'];
+
+async function findPost(req, res, { image = false } = {}) {
+  if (!mongoose.isValidObjectId(req.params.id)) { res.status(404).json({ message: 'Post not found' }); return null; }
+  const q = SocialPost.findById(req.params.id);
+  const row = await (image ? q.select('+image') : q);
+  if (!row) res.status(404).json({ message: 'Post not found' });
+  return row;
+}
+
+// Rows go out without the image bytes; hasImage + renderedAt let the admin
+// fetch (and cache) the picture separately.
+function shape(row) {
+  const o = row.toObject ? row.toObject() : { ...row };
+  delete o.image;
+  return { ...o, hasImage: Boolean(o.renderedAt), platforms: P.platformsFor(o) };
+}
+
+router.get('/options', (req, res) => {
+  res.json({
+    enabled: P.isEnabled(),
+    facebookConfigured: isFacebookConfigured(),
+    instagramEnabled: isInstagramEnabled(),
+    aiConfigured: isAiConfigured(),
+    defaultPlatforms: P.platformsFor({}),
+    slots: P.dailySlots(),
+    formats: P.FORMATS,
+    topics: Object.fromEntries(P.FORMATS.map((f) => [f, topicsFor(f)])),
+    templates: P.TEMPLATES,
+    presets: CAPTION_PRESETS.map(({ key, label }) => ({ key, label })),
+  });
+});
+
+// The next few days of slots, each with its draft if prepared, plus one-off
+// drafts not yet posted.
+router.get('/upcoming', async (req, res) => {
+  try {
+    const days = Math.min(7, Math.max(1, Number(req.query.days) || 3));
+    const slots = P.upcomingSlots({ days });
+    const [rows, oneOffs] = await Promise.all([
+      SocialPost.find({ slotKey: { $in: slots.map((s) => s.slotKey) } }).lean(),
+      SocialPost.find({ slotKey: /^social:manual:/, status: { $in: ['draft', 'posting', 'failed'] } }).sort({ createdAt: -1 }).lean(),
+    ]);
+    const byKey = new Map(rows.map((r) => [r.slotKey, r]));
+    const items = slots.map((s) => (byKey.has(s.slotKey) ? shape(byKey.get(s.slotKey)) : { ...s, status: 'planned', hasImage: false }));
+    res.set('Cache-Control', 'no-store').json({ items, oneOffs: oneOffs.map(shape) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.get('/history', async (req, res) => {
+  try {
+    const rows = await SocialPost.find({
+      status: { $in: ['posted', 'failed', 'rejected'] },
+      $or: [{ scheduledFor: { $lte: new Date() } }, { scheduledFor: null }, { status: 'posted' }],
+    }).sort({ postedAt: -1, scheduledFor: -1, createdAt: -1 }).limit(Math.min(100, Number(req.query.limit) || 40)).lean();
+    res.set('Cache-Control', 'no-store').json({ items: rows.map(shape) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Read reactions / comments / shares back from Facebook now (also nightly).
+router.post('/stats/refresh', async (req, res) => {
+  try {
+    res.json(await P.refreshEngagement());
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Draw the draft for one upcoming slot now (otherwise the hourly tick does).
+router.post('/prepare', async (req, res) => {
+  try {
+    const slot = P.upcomingSlots({ days: 7 }).find((s) => s.slotKey === req.body?.slotKey);
+    if (!slot) return res.status(404).json({ message: 'That slot is not upcoming' });
+    await P.prepareSlot(slot);
+    res.json({ post: shape(await SocialPost.findOne({ slotKey: slot.slotKey })) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// A one-off post outside the schedule (drafted; post it with /publish).
+router.post('/posts', async (req, res) => {
+  try {
+    const { format = 'feature', topic, template = 'auto' } = req.body || {};
+    if (!P.FORMATS.includes(format)) return res.status(400).json({ message: 'Unknown format' });
+    const r = await P.drawPost({ format, topic, template });
+    const row = await SocialPost.create({
+      slotKey: `social:manual:${new mongoose.Types.ObjectId()}`, status: 'draft', editedBy: who(req), ...P.fieldsFrom(r, format),
+    });
+    res.status(201).json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.get('/posts/:id/image', async (req, res) => {
+  try {
+    const row = await findPost(req, res, { image: true });
+    if (!row) return;
+    if (!row.image) return res.status(404).json({ message: 'No image yet' });
+    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' }).send(row.image);
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Override the caption. On a posted post the change goes to Facebook.
+router.patch('/posts/:id', async (req, res) => {
+  try {
+    const caption = String(req.body?.caption ?? '').trim();
+    if (!caption) return res.status(400).json({ message: 'Caption cannot be empty' });
+    if (caption.length > 5000) return res.status(400).json({ message: 'Caption is too long' });
+    const row = await findPost(req, res);
+    if (!row) return;
+    if (row.status === 'posted') {
+      if (!row.postId) return res.status(409).json({ message: "This post isn't on Facebook, and Instagram captions can't be changed after posting" });
+      await updatePostMessage(row.postId, caption);
+    } else if (!EDITABLE.includes(row.status)) {
+      return res.status(409).json({ message: `Can't edit a post that is ${row.status}` });
+    }
+    Object.assign(row, { caption, captionEdited: true, editedBy: who(req) });
+    await row.save();
+    res.json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Redraw: another topic, format or look; keepWords keeps the tip / fun idea
+// or the article.
+router.post('/posts/:id/redraw', async (req, res) => {
+  try {
+    const row = await findPost(req, res);
+    if (!row) return;
+    if (!EDITABLE.includes(row.status)) return res.status(409).json({ message: `Can't change a post that is ${row.status}` });
+    const { format, topic, template, keepWords, keepCaption } = req.body || {};
+    if (format && !P.FORMATS.includes(format)) return res.status(400).json({ message: 'Unknown format' });
+    if (template && !P.TEMPLATES.some((t) => t.key === template)) return res.status(400).json({ message: 'Unknown look' });
+    await P.redrawPost(row, { format, topic, template, keepWords: Boolean(keepWords), keepCaption: Boolean(keepCaption) });
+    row.editedBy = who(req);
+    await row.save();
+    res.json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.post('/posts/:id/reject', async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Post not found' });
+    const row = await SocialPost.findOneAndUpdate(
+      { _id: req.params.id, status: { $in: ['draft', 'failed'] } },
+      { $set: { status: 'rejected', rejectedBy: who(req) } }, { new: true },
+    );
+    if (!row) return res.status(409).json({ message: 'Only drafts can be rejected' });
+    res.json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Back to draft: un-reject, or retry a failed post on its slot.
+router.post('/posts/:id/restore', async (req, res) => {
+  try {
+    const row = await findPost(req, res);
+    if (!row) return;
+    if (!['rejected', 'failed'].includes(row.status)) return res.status(409).json({ message: 'Only rejected or failed posts can be restored' });
+    if (row.slotTime && row.scheduledFor && row.scheduledFor <= new Date()) return res.status(409).json({ message: 'Its time has passed — use Post now instead' });
+    Object.assign(row, { status: 'draft', rejectedBy: undefined, error: undefined });
+    await row.save();
+    res.json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.post('/posts/:id/platforms', async (req, res) => {
+  try {
+    const platforms = [...new Set(Array.isArray(req.body?.platforms) ? req.body.platforms : [])];
+    if (!platforms.length || platforms.some((p) => !P.PLATFORMS.includes(p))) return res.status(400).json({ message: 'Pick Facebook, Instagram or both' });
+    const row = await findPost(req, res);
+    if (!row) return;
+    if (!EDITABLE.includes(row.status)) return res.status(409).json({ message: `Can't change a post that is ${row.status}` });
+    Object.assign(row, { platforms: P.PLATFORMS.filter((p) => platforms.includes(p)), editedBy: who(req) });
+    await row.save();
+    res.json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Send a posted post to a platform it hasn't reached yet (after a failure,
+// or one it wasn't chosen for).
+router.post('/posts/:id/send/:platform', async (req, res) => {
+  try {
+    const { platform } = req.params;
+    if (!P.PLATFORMS.includes(platform)) return res.status(404).json({ message: 'Unknown platform' });
+    if (platform === 'instagram' && !isInstagramEnabled()) return res.status(400).json({ message: 'Instagram is not set up on the server (INSTAGRAM_ENABLED / INSTAGRAM_ACCESS_TOKEN)' });
+    if (platform === 'facebook' && !isFacebookConfigured()) return res.status(400).json({ message: 'Facebook is not connected on the server' });
+    const row = await findPost(req, res, { image: true });
+    if (!row) return;
+    if (row.status !== 'posted') return res.status(409).json({ message: 'Use Post now for a post that has not gone out yet' });
+    if (platform === 'facebook' ? row.postId : row.instagram?.status === 'posted') return res.status(409).json({ message: 'Already posted there' });
+    const current = P.platformsFor(row);
+    if (!current.includes(platform)) row.platforms = P.PLATFORMS.filter((p) => p === platform || current.includes(p));
+    if (platform === 'instagram') {
+      const result = await P.publishInstagram(row);
+      if (result.status !== 'posted') return res.status(502).json({ message: result.error, post: shape(row) });
+    } else {
+      try {
+        Object.assign(row, await P.publishFacebook(row), { error: undefined });
+      } catch (err) {
+        row.error = err.message;
+        await row.save();
+        return res.status(502).json({ message: err.message, post: shape(row) });
+      }
+      await row.save();
+    }
+    res.json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// Post now, to the platforms chosen for it. A scheduled slot is then used up.
+router.post('/posts/:id/publish', async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Post not found' });
+    const want = P.platformsFor((await SocialPost.findById(req.params.id).select('platforms').lean()) || {});
+    if (want.includes('facebook') && !isFacebookConfigured()) return res.status(400).json({ message: 'Facebook is not connected on the server (FACEBOOK_PAGE_ID / FACEBOOK_PAGE_ACCESS_TOKEN)' });
+    if (want.includes('instagram') && !isInstagramEnabled()) return res.status(400).json({ message: 'Instagram is not set up on the server (INSTAGRAM_ENABLED / INSTAGRAM_ACCESS_TOKEN)' });
+    const row = await SocialPost.findOneAndUpdate({ _id: req.params.id, status: { $in: EDITABLE } }, { $set: { status: 'posting' } }, { new: true }).select('+image');
+    if (!row) return res.status(409).json({ message: 'This post is already posted or being posted' });
+    const result = await P.publishRow(row, who(req));
+    if (result.error) return res.status(502).json({ message: result.error, post: shape(row) });
+    res.json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.post('/posts/:id/ai', async (req, res) => {
+  try {
+    const row = await findPost(req, res);
+    if (!row) return;
+    const preset = CAPTION_PRESETS.find((p) => p.key === req.body?.preset);
+    const instruction = [preset?.prompt, String(req.body?.instruction || '').slice(0, 500)].filter(Boolean).join(' ');
+    const captions = await suggestCaptions({ caption: String(req.body?.caption || row.caption || ''), instruction });
+    res.json({ captions });
+  } catch (err) {
+    fail(res, err, /GEMINI|link|too long/.test(err.message) ? 422 : 500);
+  }
+});
+
+module.exports = router;

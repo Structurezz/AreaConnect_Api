@@ -127,6 +127,7 @@ app.use('/api/analytics', require('./routes/analytics'));
 app.use('/api/calls', require('./routes/calls'));
 app.use('/api/safety', require('./routes/safety'));
 app.use('/api/public/avatar', require('./routes/publicAvatar'));
+app.use('/api/social', require('./routes/social'));
 
 // Health check
 app.get('/health', (req, res) => {
@@ -196,6 +197,9 @@ mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/estate_ma
     // Landing-site blog: Gemini writes and publishes one article a day.
     // Opt-out with BLOG_AUTOPUBLISH=off.
     if (process.env.NODE_ENV !== 'test') require('./services/blogWriter').startBlogWriter();
+    // Facebook / Instagram posts, four a day (admin → Social). Off unless
+    // SOCIAL_DAILY_POSTS_ENABLED=true.
+    if (process.env.NODE_ENV !== 'test') require('./services/social/publisher').startSocialScheduler();
   })
   .catch(err => {
     console.error('❌ MongoDB connection error:', err.message);

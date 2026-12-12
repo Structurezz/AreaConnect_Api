@@ -231,4 +231,4 @@ function startBlogWriter({ intervalMs = 60 * 60_000 } = {}) {
   console.log('[blog] daily AI writer started');
 }
 
-module.exports = { writeArticle, attachCover, startBlogWriter, TOPICS, topicKey, SECTORS };
+module.exports = { writeArticle, attachCover, startBlogWriter, TOPICS, topicKey, SECTORS, PRODUCT_FACTS };
