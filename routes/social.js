@@ -90,8 +90,10 @@ function shape(row) {
   };
 }
 
-router.get('/options', (req, res) => {
+router.get('/options', async (req, res) => {
+  await P.loadSettings().catch(() => {});
   res.json({
+    postedToday: await P.postedToday().catch(() => 0),
     enabled: P.isEnabled(),
     facebookConfigured: isFacebookConfigured(),
     instagramEnabled: isInstagramEnabled(),
@@ -100,6 +102,9 @@ router.get('/options', (req, res) => {
     studioUrl: STUDIO_URL,
     defaultPlatforms: P.platformsFor({}),
     slots: P.dailySlots(),
+    postsPerDay: P.getPostsPerDay(),
+    minPerDay: P.MIN_PER_DAY,
+    maxPerDay: P.MAX_PER_DAY,
     formats: P.FORMATS,
     topics: Object.fromEntries(P.FORMATS.map((f) => [f, topicsFor(f)])),
     themes: P.THEMES,
@@ -111,10 +116,25 @@ router.get('/options', (req, res) => {
   });
 });
 
+// How many posts a day (5–8). Drafts at times the new plan doesn't have
+// are tidied on the next prepare; untouched ones are redrawn for new slots.
+router.patch('/settings', async (req, res) => {
+  try {
+    const n = Number(req.body?.postsPerDay);
+    if (!(n >= P.MIN_PER_DAY && n <= P.MAX_PER_DAY)) return res.status(400).json({ message: `Choose between ${P.MIN_PER_DAY} and ${P.MAX_PER_DAY} posts a day` });
+    const postsPerDay = await P.setPostsPerDay(n);
+    P.prepareUpcoming().catch((err) => console.error('[social] prepare after settings', err.message));
+    res.json({ postsPerDay, slots: P.dailySlots() });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
 // The next few days of slots, each with its draft if prepared, plus one-off
 // drafts not yet posted.
 router.get('/upcoming', async (req, res) => {
   try {
+    await P.loadSettings().catch(() => {});
     const days = Math.min(7, Math.max(1, Number(req.query.days) || 3));
     const slots = P.upcomingSlots({ days });
     const [rows, oneOffs] = await Promise.all([
@@ -383,6 +403,8 @@ router.post('/posts/:id/send/:platform', async (req, res) => {
 router.post('/posts/:id/publish', async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Post not found' });
+    const today = await P.postedToday();
+    if (today >= P.MAX_PER_DAY) return res.status(409).json({ message: `Already ${today} posts today — the limit is ${P.MAX_PER_DAY} a day. Schedule it for tomorrow instead.` });
     const peek = (await SocialPost.findById(req.params.id).select('platforms renderStatus').lean()) || {};
     if (['pending', 'rendering'].includes(peek.renderStatus)) return res.status(409).json({ message: 'Still drawing this post — try again when the picture is ready' });
     const want = P.platformsFor(peek);

@@ -1,14 +1,18 @@
 // Daily social posts for AreaConnector's Facebook Page and/or Instagram,
 // ported from Greener Books. Either platform works on its own.
 //
-// Four slots a day, Lagos time:
-//   08:00  feature  one feature on a real app screen (a "how it works" on Wed
-//                   and Sat). Posted as a Reel on Mon / Wed / Fri.
-//   12:30  tip/fun  alternate days: a practical tip, or a question,
-//                   this-or-that, relatable moment or finish-the-sentence
-//   17:30  sector   one solution (estates, universities, schools, hotels,
-//                   industrial sites, hospitals); pricing on Thursdays
-//   20:00  article  the newest blog article (a tip when there's none new)
+// 5 to 8 posts a day (default 7; admin → Social posts, or
+// SOCIAL_POSTS_PER_DAY), Lagos time, mixing every kind of post:
+//   07:30  feature   a feature on a real app screen (picture)
+//   10:00  tip       a practical security / management tip
+//   12:30  fun       question, this-or-that, relatable moment or finish-the-sentence
+//   14:30  steps     "how it works" journey, as a Reel
+//   17:00  sector    one solution (pricing on Thursdays)
+//   19:00  reel      another feature, as a Reel
+//   20:30  article   the newest blog article (another feature if there's none)
+//   21:30  extra     a second fun post or tip (only at 8 a day)
+// With fewer than 8 a day the lowest-priority slots are left out (see PLAN).
+// Never more than 8 posts go out in a Lagos day, manual ones included.
 //
 // Pictures and Reels are drawn by the landing ad studio from a spec
 // (studio.js) — the real landing mockups, never a separate design. The admin
@@ -21,8 +25,7 @@
 //
 // Env vars:
 //   SOCIAL_DAILY_POSTS_ENABLED  "true" to post on the schedule. Default: off.
-//   SOCIAL_DAILY_SLOTS          Comma-separated Lagos times. Default: 08:00,12:30,17:30,20:00
-//   SOCIAL_REEL_DAYS            Days the morning post is a Reel. Default: Mon,Wed,Fri ("" for none)
+//   SOCIAL_POSTS_PER_DAY        5–8. Default 7. The admin's choice (AppConfig) wins.
 
 const mongoose = require('mongoose');
 const SocialPost = require('../../models/SocialPost');
@@ -38,7 +41,23 @@ const ig = require('./instagram');
 
 const TZ = 'Africa/Lagos';
 const API_URL = (process.env.PUBLIC_API_URL || 'https://areaconnectapi-production.up.railway.app').replace(/\/+$/, '');
-const DEFAULT_SLOTS = ['08:00', '12:30', '17:30', '20:00'];
+// Every slot a day can have; `pri` decides which stay when there are fewer
+// than 8 a day (1 = always).
+const PLAN = [
+  { key: 'feature', time: '07:30', pri: 1 },
+  { key: 'tip',     time: '10:00', pri: 4 },
+  { key: 'fun',     time: '12:30', pri: 3 },
+  { key: 'steps',   time: '14:30', pri: 6 },
+  { key: 'sector',  time: '17:00', pri: 2 },
+  { key: 'reel',    time: '19:00', pri: 5 },
+  { key: 'article', time: '20:30', pri: 7 },
+  { key: 'extra',   time: '21:30', pri: 8 },
+];
+const MIN_PER_DAY = 5;
+const MAX_PER_DAY = 8;
+const clampPerDay = (n) => Math.min(MAX_PER_DAY, Math.max(MIN_PER_DAY, Math.round(Number(n)) || 7));
+let postsPerDay = clampPerDay(process.env.SOCIAL_POSTS_PER_DAY || 7);
+const SETTINGS_KEY = 'social.postsPerDay';
 const FORMATS = ['feature', 'steps', 'sector', 'pricing', 'tip', 'fun', 'article'];
 const PLATFORMS = ['facebook', 'instagram'];
 const THEMES = [{ key: 'light', label: 'Light' }, { key: 'dark', label: 'Dark' }, { key: 'bold', label: 'Bold colour' }];
@@ -50,11 +69,23 @@ const DESIGN_FIELDS = ['accent', 'bg', 'theme', 'layout', 'size', 'tag', 'eyebro
 const isEnabled = () => process.env.SOCIAL_DAILY_POSTS_ENABLED === 'true';
 const anyPlatform = () => fb.isFacebookConfigured() || ig.isInstagramEnabled();
 
-function dailySlots() {
-  const raw = (process.env.SOCIAL_DAILY_SLOTS || '').split(',').map((s) => s.trim()).filter((s) => /^\d{2}:\d{2}$/.test(s));
-  return raw.length ? raw : DEFAULT_SLOTS;
+const activePlan = () => PLAN.filter((p) => p.pri <= postsPerDay);
+const dailySlots = () => activePlan().map((p) => p.time);
+const getPostsPerDay = () => postsPerDay;
+
+// The admin's choice, kept in AppConfig so every instance agrees.
+async function loadSettings() {
+  const AppConfig = require('../../models/AppConfig');
+  const saved = (await AppConfig.findOne({ key: SETTINGS_KEY }).lean())?.value;
+  if (saved) postsPerDay = clampPerDay(saved);
+  return postsPerDay;
 }
-const reelDays = () => (process.env.SOCIAL_REEL_DAYS ?? 'Mon,Wed,Fri').split(',').map((s) => s.trim()).filter(Boolean);
+async function setPostsPerDay(n) {
+  const AppConfig = require('../../models/AppConfig');
+  postsPerDay = clampPerDay(n);
+  await AppConfig.updateOne({ key: SETTINGS_KEY }, { $set: { value: postsPerDay } }, { upsert: true });
+  return postsPerDay;
+}
 
 // ── Dates (Lagos is UTC+1 all year) ─────────────────────────────────
 function lagosDate(now) {
@@ -73,24 +104,25 @@ const ymdKey = ({ year, month, day }) => `${year}-${month}-${day}`;
 const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function planSlot(slotIdx, now = new Date()) {
   const d = dayIndex(now);
-  const weekday = lagosDate(now).weekday;
-  const wd = WEEK.indexOf(weekday);
-  const slot = slotIdx % 4;
-  if (slot === 0) {
-    const postAs = reelDays().includes(weekday) ? 'video' : 'image';
-    if (wd === 3 || wd === 6) return { format: 'steps', topic: C.STEPS[Math.floor(d / 3) % C.STEPS.length].key, postAs };
-    return { format: 'feature', topic: C.FEATURES[d % C.FEATURES.length].key, postAs };
+  const wd = WEEK.indexOf(lagosDate(now).weekday);
+  const F = C.FEATURES;
+  const feature = (i) => F[(d * 3 + i) % F.length].key; // three different features a day
+  const slot = activePlan()[slotIdx] || PLAN[slotIdx % PLAN.length];
+  switch (slot.key) {
+    case 'feature': return { format: 'feature', topic: feature(0), postAs: 'image' };
+    case 'reel':    return { format: 'feature', topic: feature(1), postAs: 'video' };
+    case 'steps':   return { format: 'steps', topic: C.STEPS[d % C.STEPS.length].key, postAs: 'video' };
+    case 'sector':
+      if (wd === 4) return { format: 'pricing', topic: 'plans', postAs: 'image' };
+      return { format: 'sector', topic: C.SECTORS[d % C.SECTORS.length].key, postAs: 'image' };
+    case 'tip':     return { format: 'tip', topic: C.TIP_CATEGORIES[d % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'image' };
+    case 'fun':     return { format: 'fun', topic: C.FUN_ORDER[d % C.FUN_ORDER.length], postAs: 'image' };
+    case 'article': return { format: 'article', topic: 'latest', postAs: 'image', fallback: feature(2) };
+    default:        // extra: the other of fun / tip, a different kind from earlier
+      return d % 2
+        ? { format: 'fun', topic: C.FUN_ORDER[(d + 2) % C.FUN_ORDER.length], postAs: 'image' }
+        : { format: 'tip', topic: C.TIP_CATEGORIES[(d + 2) % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'image' };
   }
-  if (slot === 1) {
-    return d % 2
-      ? { format: 'fun', topic: C.FUN_ORDER[Math.floor(d / 2) % C.FUN_ORDER.length], postAs: 'image' }
-      : { format: 'tip', topic: C.TIP_CATEGORIES[Math.floor(d / 2) % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'image' };
-  }
-  if (slot === 2) {
-    if (wd === 4) return { format: 'pricing', topic: 'plans', postAs: 'image' };
-    return { format: 'sector', topic: C.SECTORS[d % C.SECTORS.length].key, postAs: 'image' };
-  }
-  return { format: 'article', topic: 'latest', postAs: 'image' };
 }
 
 // ── Season ──────────────────────────────────────────────────────────
@@ -207,7 +239,7 @@ function clean(design = {}) {
 // ── The post: spec + caption ────────────────────────────────────────
 // Returns { format, topic, spec, caption, idea?, article? }. `design` is the
 // admin's overrides, applied last. Pass `idea` / `articleId` to keep words.
-async function composePost({ format, topic, now = new Date(), slotTime, idea, articleId, design = {} }) {
+async function composePost({ format, topic, now = new Date(), slotTime, idea, articleId, design = {}, fallback }) {
   if (!FORMATS.includes(format)) throw new Error(`Unknown format ${format}`);
   const s = seasonal(now, slotTime);
   const season = s ? { greeting: s.greeting, festive: Boolean(s.festive), ...(s.accent ? { accent: s.accent } : {}) } : {};
@@ -238,8 +270,8 @@ async function composePost({ format, topic, now = new Date(), slotTime, idea, ar
   if (format === 'article') {
     const a = articleId ? await Article.findById(articleId).lean() : await pickArticle();
     if (!a) {
-      // Nothing new on the blog: a tip instead.
-      return composePost({ format: 'tip', topic: C.TIP_CATEGORIES[dayIndex(now) % C.TIP_CATEGORIES.length].toLowerCase(), now, slotTime, design });
+      // Nothing new on the blog: another feature instead.
+      return composePost({ format: 'feature', topic: fallback || C.FEATURES[(dayIndex(now) * 3 + 2) % C.FEATURES.length].key, now, slotTime, design });
     }
     const cover = a.cover?.url ? (/^https?:/.test(a.cover.url) ? a.cover.url : `${API_URL}${a.cover.url}`) : '';
     return finish({
@@ -366,7 +398,7 @@ function upcomingSlots({ days = 3, now = new Date() } = {}) {
 
 async function prepareSlot(slot, { wait = false } = {}) {
   if (await SocialPost.exists({ slotKey: slot.slotKey })) return null;
-  const r = await composePost({ format: slot.format, topic: slot.topic, now: slot.scheduledFor, slotTime: slot.slotTime });
+  const r = await composePost({ format: slot.format, topic: slot.topic, fallback: slot.fallback, now: slot.scheduledFor, slotTime: slot.slotTime });
   let row;
   try {
     row = await SocialPost.create({ slotKey: slot.slotKey, status: 'draft', scheduledFor: slot.scheduledFor, slotTime: slot.slotTime, postAs: slot.postAs, ...fieldsFrom(r) });
@@ -379,6 +411,15 @@ async function prepareSlot(slot, { wait = false } = {}) {
 }
 
 async function prepareUpcoming({ hours = 30, now = new Date() } = {}) {
+  // Drafts at times the plan no longer has (posts a day changed): untouched
+  // ones go; ones an admin edited stay and still post at their time.
+  const orphans = await SocialPost.find({ status: 'draft', slotTime: { $exists: true, $nin: [null, ...dailySlots()] }, scheduledFor: { $gt: now }, captionEdited: { $ne: true } });
+  for (const o of orphans) {
+    if (Object.keys(o.design || {}).length) continue;
+    await media.deleteFile(o.media?.videoId);
+    await media.deleteFile(o.media?.posterId);
+    await SocialPost.deleteOne({ _id: o._id });
+  }
   const until = new Date(now.getTime() + hours * 36e5);
   const made = [];
   for (const slot of upcomingSlots({ days: 3, now }).filter((s) => s.scheduledFor <= until && s.scheduledFor - now > 5 * 6e4)) {
@@ -490,10 +531,12 @@ async function publishRow(row, by = 'schedule') {
   try {
     const want = platformsFor(row);
     if (!want.length) throw new Error('No platform is set up — add the Instagram (or Facebook) token on the server');
+    const today = await postedToday();
+    if (today >= MAX_PER_DAY) throw new Error(`Already ${today} posts today — the limit is ${MAX_PER_DAY} a day. Post it tomorrow or reschedule it.`);
     // A draft article slot made before today's article was written moves to
     // the newest one, unless an admin edited the caption.
     const idx = dailySlots().indexOf(row.slotTime);
-    if (idx >= 0 && row.format === 'tip' && planSlot(idx, row.scheduledFor).format === 'article' && !row.captionEdited && await pickArticle()) {
+    if (idx >= 0 && row.format !== 'article' && planSlot(idx, row.scheduledFor).format === 'article' && !row.captionEdited && !Object.keys(row.design || {}).length && await pickArticle()) {
       await redrawPost(row, { format: 'article', keepWords: false });
     }
     await ensureRendered(row);
@@ -519,6 +562,12 @@ async function publishRow(row, by = 'schedule') {
   }
 }
 
+// Posts that went out today (Lagos), any kind.
+async function postedToday(now = new Date()) {
+  const start = lagosInstant(lagosDate(now), '00:00');
+  return SocialPost.countDocuments({ status: 'posted', postedAt: { $gte: start } });
+}
+
 // Called at each slot time. slotKey makes it post at most once; a rejected
 // draft is skipped.
 async function runDailySlot(slotIdx, slotTime, now = new Date()) {
@@ -537,7 +586,7 @@ async function runDailySlot(slotIdx, slotTime, now = new Date()) {
     throw err;
   }
   try {
-    Object.assign(row, fieldsFrom(await composePost({ format: plan.format, topic: plan.topic, now, slotTime })));
+    Object.assign(row, fieldsFrom(await composePost({ format: plan.format, topic: plan.topic, fallback: plan.fallback, now, slotTime })));
     await row.save();
   } catch (err) {
     Object.assign(row, { status: 'failed', error: err.message });
@@ -588,10 +637,14 @@ async function tick(now = new Date()) {
         console.log(`[social] slot ${t}:`, JSON.stringify(res));
       }
     }
-    // One-off posts (incl. uploads) an admin scheduled for a time.
+    // Other drafts that are due: one-offs (incl. uploads) an admin scheduled,
+    // and edited drafts left at a time the plan no longer has.
     for (;;) {
       const due = await SocialPost.findOneAndUpdate(
-        { slotKey: /^social:manual:/, status: 'draft', scheduledFor: { $lte: now, $gte: new Date(now - 6 * 36e5) }, renderStatus: 'done' },
+        {
+          status: 'draft', scheduledFor: { $lte: now, $gte: new Date(now - 6 * 36e5) }, renderStatus: 'done',
+          $or: [{ slotKey: /^social:manual:/ }, { slotTime: { $nin: dailySlots() } }],
+        },
         { $set: { status: 'posting' } }, { new: true },
       ).select('+image');
       if (!due) break;
@@ -600,6 +653,7 @@ async function tick(now = new Date()) {
     }
     if (Date.now() - lastPrepare > 60 * 6e4) {
       lastPrepare = Date.now();
+      await loadSettings().catch(() => {});
       // Drafts left half-drawn by a restart, or that failed (e.g. before Chrome
       // was installed), are drawn again.
       const stuck = await SocialPost.find({
@@ -623,18 +677,20 @@ async function tick(now = new Date()) {
 
 function startSocialScheduler() {
   if (timer) return;
+  loadSettings().catch(() => {});
   if (!isEnabled()) {
     console.log('📣 Social posts: DISABLED (SOCIAL_DAILY_POSTS_ENABLED != "true")');
     return;
   }
   const r = rendererStatus();
-  console.log(`📣 Social posts: ENABLED (${dailySlots().join(', ')} Lagos; Chrome ${r.chrome ? 'found' : 'MISSING'}, ffmpeg ${r.ffmpeg ? 'found' : 'MISSING'})`);
+  console.log(`📣 Social posts: ENABLED (${postsPerDay} a day: ${dailySlots().join(', ')} Lagos; Chrome ${r.chrome ? 'found' : 'MISSING'}, ffmpeg ${r.ffmpeg ? 'found' : 'MISSING'})`);
   setTimeout(() => tick().catch((err) => console.error('[social] tick failed:', err.message)), 90_000);
   if (!r.chrome) console.error('📣 Social posts: no Chrome found — pictures and Reels can\'t be drawn (set CHROME_PATH)');
   timer = setInterval(() => tick().catch((err) => console.error('[social] tick failed:', err.message)), 60_000);
 }
 
 module.exports = {
+  PLAN, MIN_PER_DAY, MAX_PER_DAY, getPostsPerDay, setPostsPerDay, loadSettings, postedToday, activePlan,
   FORMATS, PLATFORMS, THEMES, LAYOUTS, SIZES, DESIGN_FIELDS, isEnabled, anyPlatform, dailySlots, planSlot, upcomingSlots,
   prepareSlot, prepareUpcoming, composePost, clean, fieldsFrom, renderRow, renderLater, redrawPost, publishRow,
   publishFacebook, publishInstagram, platformsFor, runDailySlot, refreshEngagement, pruneOld, startSocialScheduler,
