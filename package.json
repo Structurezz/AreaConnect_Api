@@ -11,7 +11,6 @@
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.0",
-    "@resvg/resvg-js": "^2.6.2",
     "axios": "^1.17.0",
     "bcryptjs": "^2.4.3",
     "cloudinary": "^1.41.3",
@@ -34,6 +33,7 @@
     "pdf-parse": "^1.1.1",
     "pdfkit": "^0.19.1",
     "pngjs": "^7.0.0",
+    "puppeteer-core": "^24.10.2",
     "qrcode": "^1.5.3",
     "resend": "^6.12.4",
     "socket.io": "^4.7.5",

@@ -1,51 +1,61 @@
-// Daily social posts for AreaConnector's Facebook Page and Instagram,
-// ported from Greener Books (greenerbooks backend, socialPublisher). Four
-// slots a day, Lagos time:
+// Daily social posts for AreaConnector's Facebook Page and/or Instagram,
+// ported from Greener Books. Either platform works on its own.
 //
-//   08:00  feature  one feature from the apps (steps on Wed and Sat: how a
-//                   visitor gets in, how dues get paid…)
+// Four slots a day, Lagos time:
+//   08:00  feature  one feature on a real app screen (a "how it works" on Wed
+//                   and Sat). Posted as a Reel on Mon / Wed / Fri.
 //   12:30  tip/fun  alternate days: a practical tip, or a question,
 //                   this-or-that, relatable moment or finish-the-sentence
 //   17:30  sector   one solution (estates, universities, schools, hotels,
 //                   industrial sites, hospitals); pricing on Thursdays
 //   20:00  article  the newest blog article (a tip when there's none new)
 //
-// Each slot is prepared ahead as a draft (image + caption) so a super admin
-// can review it in the admin Social page: edit the caption, change the look
-// or topic, reject it or post it now. At slot time the draft goes out as
-// left; a slot nobody prepared is drawn and posted on the spot.
+// Pictures and Reels are drawn by the landing ad studio from a spec
+// (studio.js) — the real landing mockups, never a separate design. The admin
+// can override any part of a post's design (colours, theme, layout, phone
+// screen, headline, points, image or Reel) and it's redrawn.
 //
-// December uses the Christmas look on the morning post (New Year on 1 Jan,
-// Independence on 1 Oct); otherwise each app has its own colour.
+// Each slot is prepared ahead as a draft so a super admin can review it; at
+// slot time the draft goes out as left. A slot nobody prepared is drawn and
+// posted on the spot.
 //
 // Env vars:
 //   SOCIAL_DAILY_POSTS_ENABLED  "true" to post on the schedule. Default: off.
 //   SOCIAL_DAILY_SLOTS          Comma-separated Lagos times. Default: 08:00,12:30,17:30,20:00
+//   SOCIAL_REEL_DAYS            Days the morning post is a Reel. Default: Mon,Wed,Fri ("" for none)
 
-const mongoose = require('mongoose');
-const { GridFSBucket, ObjectId } = require('mongodb');
 const SocialPost = require('../../models/SocialPost');
 const Article = require('../../models/Article');
 const Plan = require('../../models/Plan');
 const C = require('./content');
-const { LOOK, LOOK_FOR_APP, buildSvg, renderPng } = require('./render');
+const D = require('./designs');
+const { renderStill, renderVideo, rendererStatus } = require('./studio');
 const { writeFun, writeTip } = require('./ai');
+const media = require('./media');
 const fb = require('./facebook');
 const ig = require('./instagram');
 
 const TZ = 'Africa/Lagos';
+const API_URL = (process.env.PUBLIC_API_URL || 'https://areaconnectapi-production.up.railway.app').replace(/\/+$/, '');
 const DEFAULT_SLOTS = ['08:00', '12:30', '17:30', '20:00'];
 const FORMATS = ['feature', 'steps', 'sector', 'pricing', 'tip', 'fun', 'article'];
 const PLATFORMS = ['facebook', 'instagram'];
+const THEMES = [{ key: 'light', label: 'Light' }, { key: 'dark', label: 'Dark' }, { key: 'bold', label: 'Bold colour' }];
+const LAYOUTS = [{ key: 'split', label: 'Text left, phone right' }, { key: 'center', label: 'Centred, phone below' }];
+const SIZES = [{ key: 'feed', label: 'Feed 4:5' }, { key: 'square', label: 'Square 1:1' }];
+// Design fields the admin may override.
+const DESIGN_FIELDS = ['accent', 'bg', 'theme', 'layout', 'size', 'tag', 'eyebrow', 'head', 'sub', 'points', 'phone', 'cta', 'greeting', 'festive'];
 
 const isEnabled = () => process.env.SOCIAL_DAILY_POSTS_ENABLED === 'true';
+const anyPlatform = () => fb.isFacebookConfigured() || ig.isInstagramEnabled();
 
 function dailySlots() {
   const raw = (process.env.SOCIAL_DAILY_SLOTS || '').split(',').map((s) => s.trim()).filter((s) => /^\d{2}:\d{2}$/.test(s));
   return raw.length ? raw : DEFAULT_SLOTS;
 }
+const reelDays = () => (process.env.SOCIAL_REEL_DAYS ?? 'Mon,Wed,Fri').split(',').map((s) => s.trim()).filter(Boolean);
 
-// ── Dates (Lagos is UTC+1 all year, no daylight saving) ─────────────
+// ── Dates (Lagos is UTC+1 all year) ─────────────────────────────────
 function lagosDate(now) {
   return new Intl.DateTimeFormat('en-GB', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' })
     .formatToParts(now).reduce((o, p) => ({ ...o, [p.type]: p.value }), {});
@@ -62,74 +72,53 @@ const ymdKey = ({ year, month, day }) => `${year}-${month}-${day}`;
 const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function planSlot(slotIdx, now = new Date()) {
   const d = dayIndex(now);
-  const wd = WEEK.indexOf(lagosDate(now).weekday);
+  const weekday = lagosDate(now).weekday;
+  const wd = WEEK.indexOf(weekday);
   const slot = slotIdx % 4;
   if (slot === 0) {
-    if (wd === 3 || wd === 6) return { format: 'steps', topic: C.STEPS[Math.floor(d / 3) % C.STEPS.length].key };
-    return { format: 'feature', topic: C.FEATURES[d % C.FEATURES.length].key };
+    const postAs = reelDays().includes(weekday) ? 'video' : 'image';
+    if (wd === 3 || wd === 6) return { format: 'steps', topic: C.STEPS[Math.floor(d / 3) % C.STEPS.length].key, postAs };
+    return { format: 'feature', topic: C.FEATURES[d % C.FEATURES.length].key, postAs };
   }
   if (slot === 1) {
     return d % 2
-      ? { format: 'fun', topic: C.FUN_ORDER[Math.floor(d / 2) % C.FUN_ORDER.length] }
-      : { format: 'tip', topic: C.TIP_CATEGORIES[Math.floor(d / 2) % C.TIP_CATEGORIES.length].toLowerCase() };
+      ? { format: 'fun', topic: C.FUN_ORDER[Math.floor(d / 2) % C.FUN_ORDER.length], postAs: 'image' }
+      : { format: 'tip', topic: C.TIP_CATEGORIES[Math.floor(d / 2) % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'image' };
   }
   if (slot === 2) {
-    if (wd === 4) return { format: 'pricing', topic: 'plans' };
-    return { format: 'sector', topic: C.SECTORS[d % C.SECTORS.length].key };
+    if (wd === 4) return { format: 'pricing', topic: 'plans', postAs: 'image' };
+    return { format: 'sector', topic: C.SECTORS[d % C.SECTORS.length].key, postAs: 'image' };
   }
-  return { format: 'article', topic: 'latest' };
+  return { format: 'article', topic: 'latest', postAs: 'image' };
 }
 
-// ── Looks ───────────────────────────────────────────────────────────
-const TEMPLATES = [
-  { key: 'auto', label: 'Automatic', hint: 'Seasonal on the morning post, otherwise each app\'s own colour' },
-  ...Object.entries(LOOK).map(([key, l]) => ({ key, label: l.label, bg: l.bg, hi: l.hi })),
-];
-
+// ── Season ──────────────────────────────────────────────────────────
 function seasonal(now, slotTime) {
   const { month, day } = lagosDate(now);
-  if (month === '10' && day === '01') return { key: 'naija', greeting: 'Happy Independence Day', captionGreeting: 'Happy Independence Day, Nigeria! 🇳🇬💚' };
-  if (month === '01' && day === '01') return { key: 'newyear', greeting: 'Happy New Year', captionGreeting: 'Happy New Year from all of us at AreaConnector 🎉' };
+  if (month === '10' && day === '01') return { greeting: 'Happy Independence Day', captionGreeting: 'Happy Independence Day, Nigeria! 🇳🇬💚', accent: '#16a34a' };
+  if (month === '01' && day === '01') return { greeting: 'Happy New Year', captionGreeting: 'Happy New Year from all of us at AreaConnector 🎉', festive: true };
   if (month === '12' && (!slotTime || slotTime < '12:00')) {
     return day === '25'
-      ? { key: 'christmas', greeting: 'Merry Christmas', captionGreeting: 'Merry Christmas from all of us at AreaConnector 🎄' }
-      : { key: 'christmas', greeting: 'Season\'s greetings', captionGreeting: 'Season\'s greetings from all of us at AreaConnector 🎄' };
+      ? { greeting: 'Merry Christmas', captionGreeting: 'Merry Christmas from all of us at AreaConnector 🎄', festive: true, accent: '#dc2626' }
+      : { greeting: 'Season’s greetings', captionGreeting: 'Season’s greetings from all of us at AreaConnector 🎄', festive: true };
   }
   return null;
 }
 
-function lookFor({ template = 'auto', format, item, now, slotTime }) {
-  if (template !== 'auto' && LOOK[template]) {
-    const s = seasonal(now, slotTime);
-    // A forced festive look still carries the day's greeting.
-    const greet = s && s.key === template ? s : {};
-    return { key: template, ...LOOK[template], greeting: greet.greeting, captionGreeting: greet.captionGreeting };
-  }
-  const s = seasonal(now, slotTime);
-  if (s) return { ...LOOK[s.key], ...s };
-  const key = format === 'feature' ? LOOK_FOR_APP[item?.app] || 'brand'
-    : format === 'fun' ? 'coral'
-      : format === 'tip' || format === 'pricing' ? 'midnight'
-        : 'brand';
-  return { key, ...LOOK[key] };
-}
-
 // ── Captions ────────────────────────────────────────────────────────
-const greet = (look) => (look.captionGreeting ? `${look.captionGreeting}\n\n` : '');
+const greet = (s) => (s?.captionGreeting ? `${s.captionGreeting}\n\n` : '');
 const tagLine = (extra = '') => `${C.BASE_TAGS} ${extra}`.trim();
-
-function itemCaption(item, look, cta) {
-  return `${greet(look)}${item.caption}\n\n👉 ${cta}: ${C.SITE}${item.path || ''}\n\n${tagLine(item.tags)}`;
-}
-
 const naira = (n) => `₦${Number(n).toLocaleString('en-NG')}`;
 
-// ── Data for each format ────────────────────────────────────────────
+function itemCaption(item, s, cta) {
+  return `${greet(s)}${item.caption}\n\n👉 ${cta}: ${C.SITE}${item.path || ''}\n\n${tagLine(item.tags)}`;
+}
+
 async function pricingData() {
   const rows = await Plan.find({ isActive: true, 'price.monthly': { $gt: 0 } }).sort({ 'price.monthly': 1 }).lean();
   const plans = rows.length ? rows.map((p) => ({
-    // Plan names are stored in any case ("GROWTH"); badges are internal
-    // promo labels, so they stay off public posts.
+    // Names are stored in any case ("GROWTH"); badges are internal promo
+    // labels, so they stay off public posts.
     name: p.name.charAt(0).toUpperCase() + p.name.slice(1).toLowerCase(),
     monthly: p.price.monthly,
     members: p.features?.maxResidents > 0 ? `Up to ${p.features.maxResidents} members` : 'Unlimited members',
@@ -140,13 +129,13 @@ async function pricingData() {
     { name: 'Premium', monthly: 80000, members: 'Up to 500 members', annualSave: 20 },
   ];
   const saves = plans.map((p) => p.annualSave).filter((n) => n > 0);
-  return { plans, enterprise: true, annualSave: saves.length ? Math.min(...saves) : 0 };
+  return { plans: plans.slice(0, 3).map(({ annualSave, ...p }) => p), annualSave: saves.length ? Math.min(...saves) : 0, all: plans };
 }
 
-function pricingCaption(p, look) {
-  return `${greet(look)}How much does AreaConnector cost? Simple monthly pricing, in naira 💚
+function pricingCaption(p, s) {
+  return `${greet(s)}How much does AreaConnector cost? Simple monthly pricing, in naira 💚
 
-${p.plans.map((pl) => `▪️ ${pl.name}: ${naira(pl.monthly)}/month (${pl.members.toLowerCase()})`).join('\n')}
+${p.all.map((pl) => `▪️ ${pl.name}: ${naira(pl.monthly)}/month (${pl.members.toLowerCase()})`).join('\n')}
 ▪️ Enterprise and multi-site: custom pricing
 ${p.annualSave ? `\n💡 Pay annually and save ${p.annualSave}%.\n` : ''}
 Every plan gets the manager dashboard, the AreaMates app for your members and the Guard app for your gate. Try it free for 14 days.
@@ -168,24 +157,8 @@ async function pickArticle() {
     .sort({ publishedAt: -1 }).lean();
 }
 
-// The cover from GridFS (/files/:id), inlined. resvg draws PNG and JPEG only.
-async function coverUri(url) {
-  const id = String(url || '').match(/\/files\/([a-f0-9]{24})/i)?.[1];
-  if (!id || !mongoose.connection?.db) return null;
-  try {
-    const bucket = new GridFSBucket(mongoose.connection.db, { bucketName: 'uploads' });
-    const chunks = [];
-    for await (const c of bucket.openDownloadStream(new ObjectId(id))) chunks.push(c);
-    const buf = Buffer.concat(chunks);
-    const type = buf[0] === 0x89 && buf[1] === 0x50 ? 'image/png' : buf[0] === 0xff && buf[1] === 0xd8 ? 'image/jpeg' : null;
-    return type ? `data:${type};base64,${buf.toString('base64')}` : null;
-  } catch {
-    return null;
-  }
-}
-
-function articleCaption(a, look) {
-  return `${greet(look)}📖 New on the AreaConnector blog: ${a.title}
+function articleCaption(a, s) {
+  return `${greet(s)}📖 New on the AreaConnector blog: ${a.title}
 
 ${a.excerpt}
 
@@ -196,61 +169,144 @@ A ${a.readMinutes || 6}-minute read, free to share with your committee, staff or
 ${tagLine(`#${(a.category || 'Guide').replace(/\W/g, '')} #EstateManagement`)}`;
 }
 
-// ── Drawing ─────────────────────────────────────────────────────────
-// Draw one post: { png, caption, look, topic, idea, article }. Pass `idea`
-// (tip/fun) or `articleId` to keep the same words / article in a redraw.
-async function drawPost({ format, topic, template = 'auto', now = new Date(), slotTime, idea, articleId }) {
+// Split a headline into the studio's two lines (second line in the accent).
+function twoLines(text) {
+  const t = String(text || '').trim();
+  const stop = t.search(/[.?!:](\s|$)/);
+  if (stop > 0 && stop < t.length - 2) return [t.slice(0, stop + 1), t.slice(stop + 1).trim()];
+  const words = t.split(/\s+/);
+  if (words.length < 4) return [t, ''];
+  const mid = Math.ceil(words.length / 2);
+  return [words.slice(0, mid).join(' '), words.slice(mid).join(' ')];
+}
+
+// Only known design fields, trimmed; phone as [kind, id].
+function clean(design = {}) {
+  const out = {};
+  for (const k of DESIGN_FIELDS) {
+    const v = design[k];
+    if (v === undefined || v === null || v === '') continue;
+    if (k === 'accent' || k === 'bg') { if (/^#[0-9a-f]{6}$/i.test(v)) out[k] = v.toLowerCase(); continue; }
+    if (k === 'theme') { if (THEMES.some((t) => t.key === v)) out[k] = v; continue; }
+    if (k === 'layout') { if (LAYOUTS.some((t) => t.key === v)) out[k] = v; continue; }
+    if (k === 'size') { if (SIZES.some((t) => t.key === v)) out[k] = v; continue; }
+    if (k === 'phone') {
+      const val = Array.isArray(v) ? v.join(':') : String(v);
+      if (D.PHONES.some((p) => p.value === val)) out.phone = val.split(':');
+      continue;
+    }
+    if (k === 'head') { if (Array.isArray(v)) out.head = v.slice(0, 2).map((x) => String(x || '').slice(0, 60)); continue; }
+    if (k === 'points') { if (Array.isArray(v)) out.points = v.map((x) => String(x || '').trim().slice(0, 48)).filter(Boolean).slice(0, 4); continue; }
+    if (k === 'festive') { out.festive = Boolean(v); continue; }
+    out[k] = String(v).slice(0, k === 'sub' ? 160 : 60);
+  }
+  return out;
+}
+
+// ── The post: spec + caption ────────────────────────────────────────
+// Returns { format, topic, spec, caption, idea?, article? }. `design` is the
+// admin's overrides, applied last. Pass `idea` / `articleId` to keep words.
+async function composePost({ format, topic, now = new Date(), slotTime, idea, articleId, design = {} }) {
   if (!FORMATS.includes(format)) throw new Error(`Unknown format ${format}`);
+  const s = seasonal(now, slotTime);
+  const season = s ? { greeting: s.greeting, festive: Boolean(s.festive), ...(s.accent ? { accent: s.accent } : {}) } : {};
+  const finish = (r) => ({ ...r, spec: { size: 'feed', theme: 'light', layout: 'split', ...r.spec, ...clean(design) } });
 
   if (format === 'feature' || format === 'steps' || format === 'sector') {
     const list = format === 'feature' ? C.FEATURES : format === 'steps' ? C.STEPS : C.SECTORS;
+    const looks = format === 'feature' ? D.FEATURE : format === 'steps' ? D.STEPS : D.SECTOR;
     const item = list.find((x) => x.key === topic) || list[dayIndex(now) % list.length];
-    const look = lookFor({ template, format, item, now, slotTime });
     const cta = format === 'sector' ? `See AreaConnector for ${item.label.toLowerCase()} and book a free demo` : 'Start your 14-day free trial';
-    const svg = buildSvg(format, item, look, { greeting: look.greeting });
-    return { png: renderPng(svg), svg, caption: itemCaption(item, look, cta), look: look.key, topic: item.key };
+    return finish({
+      format, topic: item.key, caption: itemCaption(item, s, cta),
+      spec: {
+        kind: 'phone', numbered: format === 'steps', eyebrow: format === 'sector' ? item.eyebrow : undefined,
+        cta: format === 'sector' ? 'Book a free demo' : 'Start your free trial', ...(looks[item.key] || {}), ...season,
+      },
+    });
   }
 
   if (format === 'pricing') {
-    const look = lookFor({ template, format, now, slotTime });
-    const data = await pricingData();
-    const svg = buildSvg('pricing', data, look, { greeting: look.greeting });
-    return { png: renderPng(svg), svg, caption: pricingCaption(data, look), look: look.key, topic: 'plans' };
+    const p = await pricingData();
+    return finish({
+      format, topic: 'plans', caption: pricingCaption(p, s),
+      spec: { kind: 'pricing', theme: 'dark', accent: '#10b981', tag: 'Pricing', head: ['One app for your whole site.', `From ${naira(p.plans[0]?.monthly || 0)} a month.`], pricing: { plans: p.plans, annualSave: p.annualSave }, ...season },
+    });
   }
 
   if (format === 'article') {
     const a = articleId ? await Article.findById(articleId).lean() : await pickArticle();
     if (!a) {
-      // Nothing new on the blog: post a tip instead.
-      return drawPost({ format: 'tip', topic: C.TIP_CATEGORIES[dayIndex(now) % C.TIP_CATEGORIES.length].toLowerCase(), template, now, slotTime });
+      // Nothing new on the blog: a tip instead.
+      return composePost({ format: 'tip', topic: C.TIP_CATEGORIES[dayIndex(now) % C.TIP_CATEGORIES.length].toLowerCase(), now, slotTime, design });
     }
-    const look = lookFor({ template, format, now, slotTime });
-    const svg = buildSvg('article', { ...a, coverUri: await coverUri(a.cover?.url) }, look, { greeting: look.greeting });
-    return { png: renderPng(svg), svg, caption: articleCaption(a, look), look: look.key, topic: a.slug, article: a._id, format: 'article' };
+    const cover = a.cover?.url ? (/^https?:/.test(a.cover.url) ? a.cover.url : `${API_URL}${a.cover.url}`) : '';
+    return finish({
+      format: 'article', topic: a.slug, article: a._id, caption: articleCaption(a, s),
+      spec: { kind: 'article', theme: 'dark', accent: '#10b981', tag: 'New on the blog', cta: 'Read the full guide', url: 'area-connector.com/blog', article: { title: a.title, excerpt: a.excerpt, cover, category: a.category, minutes: a.readMinutes }, ...season },
+    });
   }
 
-  // tip / fun
-  const look = lookFor({ template, format, now, slotTime });
+  // tip / fun: words from Gemini or the built-in bank
   let words = idea?.headline ? idea : null;
   if (!words) {
     const recent = await recentHeadlines(format);
     words = format === 'tip' ? await writeTip({ category: topic, recent }) : await writeFun({ kind: topic, recent, date: now });
   }
-  const label = format === 'fun' ? C.FUN_KINDS[words.kind]?.label : undefined;
-  const svg = buildSvg(format, { ...words, label }, look, { greeting: look.greeting });
-  const tail = format === 'tip'
-    ? `🔐 AreaConnector: visitor passes, gate security and payments for estates, campuses, schools, hotels, workplaces and hospitals 👉 ${C.SITE}\n\n${tagLine('#SecurityTips #EstateManagement #SafetyFirst')}`
-    : `🏘️ AreaConnector: every gate, guest and payment in one place 👉 ${C.SITE}\n\n${tagLine('#EstateLife #Community #Naija')}`;
-  return {
-    png: renderPng(svg), svg, look: look.key, format,
-    topic: format === 'tip' ? words.category.toLowerCase() : words.kind,
-    idea: words, caption: `${greet(look)}${words.body}\n\n${tail}`,
-  };
+  if (format === 'tip') {
+    const cat = words.category.toLowerCase();
+    return finish({
+      format, topic: cat, idea: words,
+      caption: `${greet(s)}${words.body}\n\n🔐 AreaConnector: visitor passes, gate security and payments for estates, campuses, schools, hotels, workplaces and hospitals 👉 ${C.SITE}\n\n${tagLine('#SecurityTips #EstateManagement #SafetyFirst')}`,
+      spec: { kind: 'tip', theme: 'bold', accent: D.TIP_ACCENT[cat] || '#0ea5e9', tag: `${words.category} tip`, eyebrow: 'Tip of the day', head: twoLines(words.headline), points: words.points, phone: D.TIP_PHONE[cat] || ['guard', 'guard'], ...season },
+    });
+  }
+  return finish({
+    format, topic: words.kind, idea: words,
+    caption: `${greet(s)}${words.body}\n\n🏘️ AreaConnector: every gate, guest and payment in one place 👉 ${C.SITE}\n\n${tagLine('#EstateLife #Community #Naija')}`,
+    spec: {
+      kind: 'fun', theme: 'light', accent: D.FUN_ACCENT[words.kind] || '#ec4899', tag: 'Your turn', cta: 'Comment below',
+      fun: { funKind: words.kind, label: C.FUN_KINDS[words.kind]?.label, question: words.headline, options: words.options || [], nudge: words.sub || 'Tell us in the comments' },
+      ...season,
+    },
+  });
 }
 
-const fieldsFrom = (r, format) => ({
-  format: r.format || format, topic: r.topic, look: r.look, caption: r.caption, image: r.png,
-  idea: r.idea || null, article: r.article || null, renderedAt: new Date(),
+// ── Drawing ─────────────────────────────────────────────────────────
+// Draw the row's picture (and Reel when it's posted as a video). Runs in the
+// background after a draft is made or changed; renderStatus tracks it.
+async function renderRow(row) {
+  const fresh = await SocialPost.findById(row._id);
+  if (!fresh) return null;
+  fresh.renderStatus = 'rendering';
+  fresh.renderError = undefined;
+  await fresh.save();
+  try {
+    fresh.image = await renderStill(fresh.spec);
+    if (fresh.postAs === 'video') {
+      const { video, poster, seconds } = await renderVideo({ ...fresh.spec, size: 'story' }, { seconds: 12 });
+      const old = fresh.media || {};
+      const videoId = await media.saveFile(video, `reel-${fresh._id}.mp4`, 'video/mp4');
+      const posterId = await media.saveFile(poster, `reel-${fresh._id}.jpg`, 'image/jpeg');
+      fresh.media = { videoId, posterId, seconds, size: video.length };
+      await media.deleteFile(old.videoId);
+      await media.deleteFile(old.posterId);
+    }
+    Object.assign(fresh, { renderStatus: 'done', renderedAt: new Date() });
+  } catch (err) {
+    console.error(`[social] render ${fresh._id} failed: ${err.message}`);
+    Object.assign(fresh, { renderStatus: 'failed', renderError: err.message });
+  }
+  await fresh.save();
+  return fresh;
+}
+
+// Fire-and-forget render (the studio queue runs one at a time).
+const renderLater = (row) => { renderRow(row).catch((err) => console.error('[social] render', err.message)); };
+
+const fieldsFrom = (r) => ({
+  format: r.format, topic: r.topic, caption: r.caption, spec: r.spec, idea: r.idea || null, article: r.article || null,
+  renderStatus: 'pending', renderError: undefined,
 });
 
 // ── Upcoming slots / drafts ─────────────────────────────────────────
@@ -263,31 +319,32 @@ function upcomingSlots({ days = 3, now = new Date() } = {}) {
     slots.forEach((slotTime, slotIdx) => {
       const scheduledFor = lagosInstant(ymd, slotTime);
       if (scheduledFor <= now) return;
-      const { format, topic } = planSlot(slotIdx, date);
-      out.push({ slotKey: `social:${ymdKey(ymd)}T${slotTime}`, slotIdx, slotTime, scheduledFor, format, topic });
+      out.push({ slotKey: `social:${ymdKey(ymd)}T${slotTime}`, slotIdx, slotTime, scheduledFor, ...planSlot(slotIdx, date) });
     });
   }
   return out;
 }
 
-async function prepareSlot(slot) {
+async function prepareSlot(slot, { wait = false } = {}) {
   if (await SocialPost.exists({ slotKey: slot.slotKey })) return null;
-  const r = await drawPost({ format: slot.format, topic: slot.topic, now: slot.scheduledFor, slotTime: slot.slotTime });
+  const r = await composePost({ format: slot.format, topic: slot.topic, now: slot.scheduledFor, slotTime: slot.slotTime });
+  let row;
   try {
-    return await SocialPost.create({ slotKey: slot.slotKey, status: 'draft', scheduledFor: slot.scheduledFor, slotTime: slot.slotTime, ...fieldsFrom(r, slot.format) });
+    row = await SocialPost.create({ slotKey: slot.slotKey, status: 'draft', scheduledFor: slot.scheduledFor, slotTime: slot.slotTime, postAs: slot.postAs, ...fieldsFrom(r) });
   } catch (err) {
     if (err.code === 11000) return null; // prepared meanwhile
     throw err;
   }
+  if (wait) await renderRow(row); else renderLater(row);
+  return row;
 }
 
-// Drafts for every slot in the next `hours`, so admins can review them.
 async function prepareUpcoming({ hours = 30, now = new Date() } = {}) {
   const until = new Date(now.getTime() + hours * 36e5);
   const made = [];
   for (const slot of upcomingSlots({ days: 3, now }).filter((s) => s.scheduledFor <= until && s.scheduledFor - now > 5 * 6e4)) {
     try {
-      if (await prepareSlot(slot)) made.push(slot.slotKey);
+      if (await prepareSlot(slot, { wait: true })) made.push(slot.slotKey);
     } catch (err) {
       console.error(`[social] couldn't prepare ${slot.slotKey}: ${err.message}`);
     }
@@ -295,56 +352,85 @@ async function prepareUpcoming({ hours = 30, now = new Date() } = {}) {
   return made;
 }
 
-// Redraw a draft: another topic / format / look, keeping the words if asked.
-async function redrawPost(row, { format, topic, template, keepWords = false, keepCaption = false } = {}) {
+// Redo a draft: another topic or format (new words), or just a new design
+// (keepWords). The admin's design overrides are kept unless replaced.
+async function redrawPost(row, { format, topic, design, postAs, keepWords = true, keepCaption = true, resetDesign = false } = {}) {
   const f = format || row.format;
-  const same = f === row.format;
-  const r = await drawPost({
-    format: f,
-    topic: topic || (same ? row.topic : undefined),
-    template: template || 'auto',
-    now: row.scheduledFor || new Date(),
-    slotTime: row.slotTime,
+  const same = f === row.format && (!topic || topic === row.topic);
+  const nextDesign = resetDesign ? {} : { ...(row.design || {}), ...(design || {}) };
+  const r = await composePost({
+    format: f, topic: topic || (f === row.format ? row.topic : undefined), now: row.scheduledFor || new Date(), slotTime: row.slotTime,
     idea: keepWords && same && row.idea?.headline ? JSON.parse(JSON.stringify(row.idea)) : undefined,
     articleId: keepWords && same && row.article ? row.article : undefined,
+    design: nextDesign,
   });
-  const keep = keepCaption && row.captionEdited ? row.caption : null;
-  Object.assign(row, fieldsFrom(r, f));
-  if (keep) row.caption = keep;
-  else row.captionEdited = false;
+  const keep = keepCaption && same && row.captionEdited ? row.caption : null;
+  Object.assign(row, fieldsFrom(r), { design: clean(nextDesign) });
+  if (postAs) row.postAs = postAs;
+  if (keep) row.caption = keep; else row.captionEdited = false;
   return row;
 }
 
-// Prune saved pictures (≈0.5 MB each) after 30 days.
-async function pruneOldImages(days = 30) {
-  const before = new Date(Date.now() - days * 864e5);
-  const res = await SocialPost.updateMany({ status: { $in: ['posted', 'failed', 'rejected'] }, renderedAt: { $lt: before } }, { $unset: { image: 1, renderedAt: 1 } });
-  return res.modifiedCount;
+// Pictures are dropped after 30 days, Reels from drafts nobody posted after
+// 14 days and from posted ones after 30.
+async function pruneOld() {
+  const now = Date.now();
+  const res = await SocialPost.updateMany({ status: { $in: ['posted', 'failed', 'rejected'] }, renderedAt: { $lt: new Date(now - 30 * 864e5) } }, { $unset: { image: 1 } });
+  const stale = await SocialPost.find({
+    'media.videoId': { $exists: true },
+    $or: [{ status: { $in: ['draft', 'rejected', 'failed'] }, createdAt: { $lt: new Date(now - 14 * 864e5) } }, { status: 'posted', postedAt: { $lt: new Date(now - 30 * 864e5) } }],
+  });
+  for (const row of stale) {
+    await media.deleteFile(row.media.videoId);
+    await media.deleteFile(row.media.posterId);
+    row.media = undefined;
+    await row.save();
+  }
+  return res.modifiedCount + stale.length;
 }
 
 // ── Publishing ──────────────────────────────────────────────────────
+// Default: every platform that's set up. Instagram alone is fine.
 function platformsFor(row) {
   if (row.platforms?.length) return row.platforms;
-  return ['facebook', ...(ig.isInstagramEnabled() ? ['instagram'] : [])];
+  return [...(fb.isFacebookConfigured() ? ['facebook'] : []), ...(ig.isInstagramEnabled() ? ['instagram'] : [])];
+}
+
+const isVideo = (row) => row.postAs === 'video' && row.media?.videoId;
+
+async function ensureRendered(row) {
+  const has = row.renderStatus === 'done' && row.renderedAt && (row.postAs !== 'video' || row.media?.videoId);
+  if (has) return row;
+  const done = await renderRow(row);
+  if (!done || done.renderStatus !== 'done') throw new Error(`The picture couldn't be drawn: ${done?.renderError || 'unknown error'}`);
+  Object.assign(row, { image: done.image, media: done.media, renderStatus: 'done', renderedAt: done.renderedAt });
+  return row;
 }
 
 async function publishFacebook(row) {
   if (!fb.isFacebookConfigured()) throw new Error('Facebook is not connected on the server (FACEBOOK_PAGE_ID / FACEBOOK_PAGE_ACCESS_TOKEN)');
-  const image = row.image || (await SocialPost.findById(row._id).select('+image').lean())?.image;
-  if (!image) throw new Error('This post has no picture — redraw it first');
-  const res = await fb.publishPhoto({ imageBuffer: Buffer.from(image.buffer || image), caption: row.caption });
+  let res;
+  if (isVideo(row)) {
+    res = await fb.publishReel({ videoBuffer: await media.readFile(row.media.videoId), description: row.caption });
+  } else {
+    const image = row.image || (await SocialPost.findById(row._id).select('+image').lean())?.image;
+    if (!image) throw new Error('This post has no picture yet — redraw it');
+    res = await fb.publishPhoto({ imageBuffer: Buffer.from(image.buffer || image), caption: row.caption });
+  }
   console.log(`[social] ${row.slotKey} → Facebook ${res.postUrl}`);
   return res;
 }
 
 // A failure is kept on row.instagram (the admin can retry) and never fails
-// the Facebook post.
+// a Facebook post that went out.
 async function publishInstagram(row) {
   if (row.instagram?.status === 'posted') return row.instagram;
   const caption = ig.instagramCaption(row.caption);
   try {
-    if (!ig.isInstagramEnabled()) throw new Error('Instagram is not set up on the server (INSTAGRAM_ENABLED / INSTAGRAM_ACCESS_TOKEN)');
-    const { postId, postUrl } = await ig.publishInstagramPhoto({ imageUrl: ig.publicMediaUrl(row._id), caption });
+    if (!ig.isInstagramEnabled()) throw new Error('Instagram is not set up on the server (INSTAGRAM_ACCESS_TOKEN)');
+    const { postId, postUrl } = isVideo(row)
+      ? await ig.publishInstagramReel({ videoUrl: ig.publicMediaUrl(row._id, 'mp4'), coverUrl: ig.publicMediaUrl(row._id, 'jpg'), caption })
+      : await ig.publishInstagramPhoto({ imageUrl: ig.publicMediaUrl(row._id, 'jpg'), caption });
     row.instagram = { status: 'posted', caption, postId, postUrl, postedAt: new Date() };
     console.log(`[social] ${row.slotKey} → Instagram ${postUrl}`);
   } catch (err) {
@@ -358,14 +444,15 @@ async function publishInstagram(row) {
 // Post a draft now. `row` must already be claimed (status "posting").
 async function publishRow(row, by = 'schedule') {
   try {
-    // A draft article post made before today's article was written moves to
+    const want = platformsFor(row);
+    if (!want.length) throw new Error('No platform is set up — add the Instagram (or Facebook) token on the server');
+    // A draft article slot made before today's article was written moves to
     // the newest one, unless an admin edited the caption.
     const idx = dailySlots().indexOf(row.slotTime);
-    if (idx >= 0 && row.format === 'tip' && planSlot(idx, row.scheduledFor).format === 'article' && !row.captionEdited) {
-      const fresh = await pickArticle();
-      if (fresh) await redrawPost(row, { format: 'article' });
+    if (idx >= 0 && row.format === 'tip' && planSlot(idx, row.scheduledFor).format === 'article' && !row.captionEdited && await pickArticle()) {
+      await redrawPost(row, { format: 'article', keepWords: false });
     }
-    const want = platformsFor(row);
+    await ensureRendered(row);
     if (want.includes('facebook') && !row.postId) {
       try {
         Object.assign(row, await publishFacebook(row), { error: undefined });
@@ -391,22 +478,23 @@ async function publishRow(row, by = 'schedule') {
 // Called at each slot time. slotKey makes it post at most once; a rejected
 // draft is skipped.
 async function runDailySlot(slotIdx, slotTime, now = new Date()) {
-  if (!fb.isFacebookConfigured() && !ig.isInstagramEnabled()) return { skipped: 'no platform configured' };
+  if (!anyPlatform()) return { skipped: 'no platform configured' };
   const ymd = lagosDate(now);
   const slotKey = `social:${ymdKey(ymd)}T${slotTime}`;
   const draft = await SocialPost.findOneAndUpdate({ slotKey, status: 'draft' }, { $set: { status: 'posting' } }, { new: true }).select('+image');
   if (draft) return publishRow(draft);
 
-  const { format, topic } = planSlot(slotIdx, now);
+  const plan = planSlot(slotIdx, now);
   let row;
   try {
-    row = await SocialPost.create({ slotKey, status: 'posting', format, topic, slotTime, scheduledFor: lagosInstant(ymd, slotTime) });
+    row = await SocialPost.create({ slotKey, status: 'posting', format: plan.format, topic: plan.topic, postAs: plan.postAs, slotTime, scheduledFor: lagosInstant(ymd, slotTime) });
   } catch (err) {
     if (err.code === 11000) return { skipped: `already handled ${slotKey}` };
     throw err;
   }
   try {
-    Object.assign(row, fieldsFrom(await drawPost({ format, topic, now, slotTime }), format));
+    Object.assign(row, fieldsFrom(await composePost({ format: plan.format, topic: plan.topic, now, slotTime })));
+    await row.save();
   } catch (err) {
     Object.assign(row, { status: 'failed', error: err.message });
     await row.save();
@@ -415,7 +503,7 @@ async function runDailySlot(slotIdx, slotTime, now = new Date()) {
   return publishRow(row);
 }
 
-// Reactions, comments and shares for the last two weeks of posts.
+// Reactions, comments and shares for the last two weeks of Facebook posts.
 async function refreshEngagement({ days = 14 } = {}) {
   if (!fb.isFacebookConfigured()) return { skipped: 'Facebook not connected' };
   const rows = await SocialPost.find({ status: 'posted', postId: { $exists: true }, postedAt: { $gte: new Date(Date.now() - days * 864e5) } });
@@ -439,33 +527,38 @@ async function refreshEngagement({ days = 14 } = {}) {
 // ── Scheduler ───────────────────────────────────────────────────────
 // A one-minute tick: post any slot whose time has come (within 20 minutes,
 // so a restart doesn't miss it), prepare drafts hourly, tidy up nightly.
+// Renders left pending by a restart are picked up again.
 let timer;
 let lastPrepare = 0;
 let lastNightly = '';
+let ticking = false;
 async function tick(now = new Date()) {
-  const hhmm = lagosTime(now);
-  const ymd = lagosDate(now);
-  const slots = dailySlots();
-  for (const [i, t] of slots.entries()) {
-    const at = lagosInstant(ymd, t);
-    if (now >= at && now - at < 20 * 6e4) {
-      const exists = await SocialPost.exists({ slotKey: `social:${ymdKey(ymd)}T${t}`, status: { $ne: 'draft' } });
-      if (!exists) {
+  if (ticking) return; // a slow render must not stack ticks
+  ticking = true;
+  try {
+    const ymd = lagosDate(now);
+    for (const [i, t] of dailySlots().entries()) {
+      const at = lagosInstant(ymd, t);
+      if (now >= at && now - at < 20 * 6e4 && !(await SocialPost.exists({ slotKey: `social:${ymdKey(ymd)}T${t}`, status: { $ne: 'draft' } }))) {
         const res = await runDailySlot(i, t, now).catch((err) => ({ error: err.message }));
         console.log(`[social] slot ${t}:`, JSON.stringify(res));
       }
     }
-  }
-  if (Date.now() - lastPrepare > 60 * 6e4) {
-    lastPrepare = Date.now();
-    const made = await prepareUpcoming({ now }).catch((err) => (console.error('[social] prepare failed:', err.message), []));
-    if (made.length) console.log(`[social] prepared drafts: ${made.join(', ')}`);
-  }
-  if (hhmm >= '03:00' && lastNightly !== ymdKey(ymd)) {
-    lastNightly = ymdKey(ymd);
-    await pruneOldImages().catch(() => {});
-    await ig.refreshInstagramToken().catch((err) => console.error('[social] Instagram token refresh failed:', err.message));
-    await refreshEngagement().catch(() => {});
+    if (Date.now() - lastPrepare > 60 * 6e4) {
+      lastPrepare = Date.now();
+      const stuck = await SocialPost.find({ status: 'draft', renderStatus: { $in: ['pending', 'rendering'] }, updatedAt: { $lt: new Date(Date.now() - 20 * 6e4) } }).limit(5);
+      for (const row of stuck) await renderRow(row);
+      const made = await prepareUpcoming({ now }).catch((err) => (console.error('[social] prepare failed:', err.message), []));
+      if (made.length) console.log(`[social] prepared drafts: ${made.join(', ')}`);
+    }
+    if (lagosTime(now) >= '03:00' && lastNightly !== ymdKey(ymd)) {
+      lastNightly = ymdKey(ymd);
+      await pruneOld().catch(() => {});
+      await ig.refreshInstagramToken().catch((err) => console.error('[social] Instagram token refresh failed:', err.message));
+      await refreshEngagement().catch(() => {});
+    }
+  } finally {
+    ticking = false;
   }
 }
 
@@ -475,13 +568,14 @@ function startSocialScheduler() {
     console.log('📣 Social posts: DISABLED (SOCIAL_DAILY_POSTS_ENABLED != "true")');
     return;
   }
-  console.log(`📣 Social posts: ENABLED (${dailySlots().join(', ')} Lagos)`);
+  const r = rendererStatus();
+  console.log(`📣 Social posts: ENABLED (${dailySlots().join(', ')} Lagos; Chrome ${r.chrome ? 'found' : 'MISSING'}, ffmpeg ${r.ffmpeg ? 'found' : 'MISSING'})`);
   setTimeout(() => tick().catch((err) => console.error('[social] tick failed:', err.message)), 90_000);
   timer = setInterval(() => tick().catch((err) => console.error('[social] tick failed:', err.message)), 60_000);
 }
 
 module.exports = {
-  FORMATS, PLATFORMS, TEMPLATES, isEnabled, dailySlots, planSlot, upcomingSlots, prepareSlot, prepareUpcoming,
-  drawPost, fieldsFrom, redrawPost, publishRow, publishFacebook, publishInstagram, platformsFor, runDailySlot,
-  refreshEngagement, pruneOldImages, startSocialScheduler,
+  FORMATS, PLATFORMS, THEMES, LAYOUTS, SIZES, DESIGN_FIELDS, isEnabled, anyPlatform, dailySlots, planSlot, upcomingSlots,
+  prepareSlot, prepareUpcoming, composePost, clean, fieldsFrom, renderRow, renderLater, redrawPost, publishRow,
+  publishFacebook, publishInstagram, platformsFor, runDailySlot, refreshEngagement, pruneOld, startSocialScheduler,
 };

@@ -73,6 +73,22 @@ async function publishPhoto({ imageBuffer, caption }) {
   return { postId, postUrl: `https://www.facebook.com/${postId}` };
 }
 
+// Reels: three-phase upload (start → binary to rupload → finish). The file
+// only has to exist here; no public URL needed.
+async function publishReel({ videoBuffer, description }) {
+  const pageId = await postingPage();
+  const token = await pageToken();
+  const post = (params) => graphFetch(`${GRAPH}/${pageId}/video_reels`, { method: 'POST', body: new URLSearchParams({ ...params, access_token: token }) });
+  const { video_id: videoId } = await post({ upload_phase: 'start' });
+  await graphFetch(`https://rupload.facebook.com/video-upload/${process.env.FACEBOOK_GRAPH_VERSION || 'v21.0'}/${videoId}`, {
+    method: 'POST',
+    headers: { Authorization: `OAuth ${token}`, offset: '0', file_size: String(videoBuffer.length) },
+    body: videoBuffer,
+  });
+  await post({ upload_phase: 'finish', video_id: videoId, video_state: 'PUBLISHED', description: description || '' });
+  return { postId: videoId, postUrl: `https://www.facebook.com/reel/${videoId}` };
+}
+
 // Change the text of a post already on the Page.
 async function updatePostMessage(postId, message) {
   const form = new URLSearchParams({ message: message || '', access_token: await pageToken() });
@@ -116,4 +132,4 @@ async function checkFacebookConnection() {
   return { page, managedPages: accounts?.data || [], scopes: debug?.data?.scopes || [] };
 }
 
-module.exports = { isFacebookConfigured, publishPhoto, updatePostMessage, pageFollowers, postEngagement, checkFacebookConnection };
+module.exports = { isFacebookConfigured, publishPhoto, publishReel, updatePostMessage, pageFollowers, postEngagement, checkFacebookConnection };

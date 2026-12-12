@@ -1,7 +1,7 @@
 // Admin Social page (super admins): upcoming Facebook / Instagram posts
-// (drafts prepared ahead by the scheduler), their images and captions, and
-// actions — edit the caption, change look / topic / format, reject, or post
-// now. Posted captions can be edited too (the change is pushed to Facebook).
+// (drafts prepared ahead by the scheduler), their pictures, Reels and
+// captions, and actions — edit the caption, change the design (colours,
+// layout, phone screen, text), image or Reel, reject, or post now. Posted captions can be edited too (the change is pushed to Facebook).
 const express = require('express');
 const mongoose = require('mongoose');
 const SocialPost = require('../models/SocialPost');
@@ -11,6 +11,9 @@ const { topicsFor } = require('../services/social/content');
 const { isFacebookConfigured, updatePostMessage } = require('../services/social/facebook');
 const { isInstagramEnabled, verifyMediaSig, toJpeg } = require('../services/social/instagram');
 const { suggestCaptions, CAPTION_PRESETS, isAiConfigured } = require('../services/social/ai');
+const { rendererStatus, studioUrl, STUDIO_URL } = require('../services/social/studio');
+const D = require('../services/social/designs');
+const media = require('../services/social/media');
 
 const router = express.Router();
 
@@ -20,9 +23,20 @@ const router = express.Router();
 router.get('/ig/:id/:file', async (req, res) => {
   try {
     const [sig, ext] = String(req.params.file).split('.');
-    if (ext !== 'jpg' || !mongoose.isValidObjectId(req.params.id) || !verifyMediaSig(req.params.id, sig)) return res.status(404).end();
+    if (!['jpg', 'mp4'].includes(ext) || !mongoose.isValidObjectId(req.params.id) || !verifyMediaSig(req.params.id, sig, ext)) return res.status(404).end();
     const row = await SocialPost.findById(req.params.id).select('+image').lean();
-    if (!row?.image) return res.status(404).end();
+    if (!row) return res.status(404).end();
+    if (ext === 'mp4') {
+      if (!row.media?.videoId) return res.status(404).end();
+      res.set({ 'Content-Type': 'video/mp4', 'Cache-Control': 'public, max-age=3600' });
+      return media.streamFile(row.media.videoId).on('error', () => res.status(404).end()).pipe(res);
+    }
+    // A Reel's cover is its poster frame; otherwise the picture.
+    if (row.postAs === 'video' && row.media?.posterId) {
+      res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' });
+      return media.streamFile(row.media.posterId).on('error', () => res.status(404).end()).pipe(res);
+    }
+    if (!row.image) return res.status(404).end();
     res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' }).send(toJpeg(Buffer.from(row.image.buffer || row.image)));
   } catch (err) {
     console.error('[social] ig media', err.message);
@@ -52,7 +66,13 @@ async function findPost(req, res, { image = false } = {}) {
 function shape(row) {
   const o = row.toObject ? row.toObject() : { ...row };
   delete o.image;
-  return { ...o, hasImage: Boolean(o.renderedAt), platforms: P.platformsFor(o) };
+  return {
+    ...o,
+    hasImage: Boolean(o.renderedAt) && o.renderStatus !== 'pending',
+    hasVideo: Boolean(o.media?.videoId),
+    previewUrl: o.spec ? studioUrl(o.spec) : null,
+    platforms: P.platformsFor(o),
+  };
 }
 
 router.get('/options', (req, res) => {
@@ -61,11 +81,17 @@ router.get('/options', (req, res) => {
     facebookConfigured: isFacebookConfigured(),
     instagramEnabled: isInstagramEnabled(),
     aiConfigured: isAiConfigured(),
+    renderer: rendererStatus(),
+    studioUrl: STUDIO_URL,
     defaultPlatforms: P.platformsFor({}),
     slots: P.dailySlots(),
     formats: P.FORMATS,
     topics: Object.fromEntries(P.FORMATS.map((f) => [f, topicsFor(f)])),
-    templates: P.TEMPLATES,
+    themes: P.THEMES,
+    layouts: P.LAYOUTS,
+    sizes: P.SIZES,
+    swatches: D.SWATCHES,
+    phones: D.PHONES,
     presets: CAPTION_PRESETS.map(({ key, label }) => ({ key, label })),
   });
 });
@@ -124,13 +150,37 @@ router.post('/prepare', async (req, res) => {
 // A one-off post outside the schedule (drafted; post it with /publish).
 router.post('/posts', async (req, res) => {
   try {
-    const { format = 'feature', topic, template = 'auto' } = req.body || {};
+    const { format = 'feature', topic, design = {}, postAs = 'image' } = req.body || {};
     if (!P.FORMATS.includes(format)) return res.status(400).json({ message: 'Unknown format' });
-    const r = await P.drawPost({ format, topic, template });
+    const r = await P.composePost({ format, topic, design });
     const row = await SocialPost.create({
-      slotKey: `social:manual:${new mongoose.Types.ObjectId()}`, status: 'draft', editedBy: who(req), ...P.fieldsFrom(r, format),
+      slotKey: `social:manual:${new mongoose.Types.ObjectId()}`, status: 'draft', editedBy: who(req),
+      postAs: postAs === 'video' ? 'video' : 'image', design: P.clean(design), ...P.fieldsFrom(r),
     });
+    P.renderLater(row);
     res.status(201).json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// One post, for polling while it's being drawn.
+router.get('/posts/:id', async (req, res) => {
+  try {
+    const row = await findPost(req, res);
+    if (row) res.set('Cache-Control', 'no-store').json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.get('/posts/:id/video', async (req, res) => {
+  try {
+    const row = await findPost(req, res);
+    if (!row) return;
+    if (!row.media?.videoId) return res.status(404).json({ message: 'No video yet' });
+    res.set({ 'Content-Type': 'video/mp4', 'Cache-Control': 'private, max-age=86400' });
+    media.streamFile(row.media.videoId).on('error', () => res.status(404).end()).pipe(res);
   } catch (err) {
     fail(res, err);
   }
@@ -176,12 +226,15 @@ router.post('/posts/:id/redraw', async (req, res) => {
     const row = await findPost(req, res);
     if (!row) return;
     if (!EDITABLE.includes(row.status)) return res.status(409).json({ message: `Can't change a post that is ${row.status}` });
-    const { format, topic, template, keepWords, keepCaption } = req.body || {};
+    // design: the admin's overrides (colours, theme, layout, phone, text…).
+    // keepWords (default true) keeps a tip / fun idea or the article.
+    const { format, topic, design, postAs, keepWords = true, resetDesign = false } = req.body || {};
     if (format && !P.FORMATS.includes(format)) return res.status(400).json({ message: 'Unknown format' });
-    if (template && !P.TEMPLATES.some((t) => t.key === template)) return res.status(400).json({ message: 'Unknown look' });
-    await P.redrawPost(row, { format, topic, template, keepWords: Boolean(keepWords), keepCaption: Boolean(keepCaption) });
+    if (postAs && !['image', 'video'].includes(postAs)) return res.status(400).json({ message: 'postAs must be image or video' });
+    await P.redrawPost(row, { format, topic, design, postAs, keepWords: Boolean(keepWords), resetDesign: Boolean(resetDesign) });
     row.editedBy = who(req);
     await row.save();
+    P.renderLater(row);
     res.json({ post: shape(row) });
   } catch (err) {
     fail(res, err);
@@ -238,7 +291,7 @@ router.post('/posts/:id/send/:platform', async (req, res) => {
   try {
     const { platform } = req.params;
     if (!P.PLATFORMS.includes(platform)) return res.status(404).json({ message: 'Unknown platform' });
-    if (platform === 'instagram' && !isInstagramEnabled()) return res.status(400).json({ message: 'Instagram is not set up on the server (INSTAGRAM_ENABLED / INSTAGRAM_ACCESS_TOKEN)' });
+    if (platform === 'instagram' && !isInstagramEnabled()) return res.status(400).json({ message: 'Instagram is not set up on the server (INSTAGRAM_ACCESS_TOKEN)' });
     if (platform === 'facebook' && !isFacebookConfigured()) return res.status(400).json({ message: 'Facebook is not connected on the server' });
     const row = await findPost(req, res, { image: true });
     if (!row) return;
@@ -269,9 +322,12 @@ router.post('/posts/:id/send/:platform', async (req, res) => {
 router.post('/posts/:id/publish', async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Post not found' });
-    const want = P.platformsFor((await SocialPost.findById(req.params.id).select('platforms').lean()) || {});
+    const peek = (await SocialPost.findById(req.params.id).select('platforms renderStatus').lean()) || {};
+    if (['pending', 'rendering'].includes(peek.renderStatus)) return res.status(409).json({ message: 'Still drawing this post — try again when the picture is ready' });
+    const want = P.platformsFor(peek);
+    if (!want.length) return res.status(400).json({ message: 'No platform is set up — add the Instagram (or Facebook) token on the server' });
     if (want.includes('facebook') && !isFacebookConfigured()) return res.status(400).json({ message: 'Facebook is not connected on the server (FACEBOOK_PAGE_ID / FACEBOOK_PAGE_ACCESS_TOKEN)' });
-    if (want.includes('instagram') && !isInstagramEnabled()) return res.status(400).json({ message: 'Instagram is not set up on the server (INSTAGRAM_ENABLED / INSTAGRAM_ACCESS_TOKEN)' });
+    if (want.includes('instagram') && !isInstagramEnabled()) return res.status(400).json({ message: 'Instagram is not set up on the server (INSTAGRAM_ACCESS_TOKEN)' });
     const row = await SocialPost.findOneAndUpdate({ _id: req.params.id, status: { $in: EDITABLE } }, { $set: { status: 'posting' } }, { new: true }).select('+image');
     if (!row) return res.status(409).json({ message: 'This post is already posted or being posted' });
     const result = await P.publishRow(row, who(req));

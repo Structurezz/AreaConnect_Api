@@ -354,6 +354,107 @@ With in-app calls on AreaConnector:
 Private, quick, and always the right person on the line.`,
     tags: '#Privacy #GateSecurity #SmartEstate',
   },
+
+  // Studio-only features (landing ad studio phones)
+  {
+    key: 'estate-court', app: 'AreaMates', path: '/mates', eyebrow: 'Estate court',
+    caption: `Noisy generator next door? Parking wars? 🚗⚡ Some disputes need more than a shouting match at the gate.
+
+AreaConnector's estate court lets neighbours settle things fairly:
+⚖️ File a case in the app in minutes
+🗣️ Both sides tell their story
+📍 Track every stage, live
+
+Out in the open, by your own rules, without the drama.`,
+    tags: '#EstateLife #Community #Neighbours',
+  },
+  {
+    key: 'court-jury', app: 'AreaMates', path: '/mates', eyebrow: 'Estate court · Jury',
+    caption: `Who decides when neighbours disagree? Your neighbours do 👥⚖️
+
+In AreaConnector's estate court:
+🎲 A jury of neighbours is chosen at random
+🔒 They hear both sides and vote privately
+📊 Results update live
+
+Fair, transparent and decided by the community.`,
+    tags: '#Community #EstateManagement #Fairness',
+  },
+  {
+    key: 'ai-lawyer', app: 'AreaMates', path: '/mates', eyebrow: 'Estate court · AI lawyer',
+    caption: `Not sure where you stand in a dispute? Ask your AI lawyer first 🧑‍⚖️🤖
+
+Inside AreaConnector's estate court:
+🤫 A private consultation
+📜 Advice based on your estate's own constitution
+🤝 A settlement suggested before it goes further
+
+Sometimes the best case is the one you never need to file.`,
+    tags: '#AI #EstateLife #Community',
+  },
+  {
+    key: 'ask-nkechi', app: 'AreaMates', path: '/mates', eyebrow: 'Nkechi · Your rules',
+    caption: `Can I park there? Are pets allowed? What time is quiet time? 🤔
+
+Just ask Nkechi 👋
+📜 She explains your site's constitution in plain words
+🐶 Parking, pets, noise and more
+⏰ Any time, day or night
+
+No more digging through a PDF nobody can find.`,
+    tags: '#AI #Nkechi #EstateLife',
+  },
+  {
+    key: 'estate-fm', app: 'AreaMates', path: '/mates', eyebrow: 'AreaConnector FM',
+    caption: `Your site has its own radio station 📻🎶
+
+AreaConnector FM brings the community together:
+🎧 Live DJ shows from your neighbours
+🎙️ Community podcasts
+📱 Tune in from anywhere, right in the app
+
+Owambe playlist on Saturday? We've got you.`,
+    tags: '#Community #Music #EstateLife',
+  },
+  {
+    key: 'buzz', app: 'AreaMates', path: '/mates', eyebrow: 'Buzz a neighbour',
+    caption: `Haven't seen Mama Tunde from Block B in a few days? 💛
+
+With AreaConnector you can check in with one tap:
+👋 Send a gentle buzz to a neighbour
+📞 Free in-app calls to people on your site
+👵 Perfect for keeping an eye on elderly neighbours
+
+Good neighbours look out for each other.`,
+    tags: '#Community #Neighbours #Care',
+  },
+  {
+    key: 'polls', app: 'AreaMates', path: '/mates', eyebrow: 'Polls',
+    caption: `New gate colour? Party on Saturday or Sunday? Let everyone vote 🗳️
+
+Polls in AreaConnector:
+✅ One member, one vote
+📊 Live results everyone can see
+📅 Close on the date you choose
+
+Decisions everyone can live with, without the 500-message debate.`,
+    tags: '#Community #Polls #EstateManagement',
+  },
+  {
+    key: 'every-site', app: 'Admin', path: '', eyebrow: 'Every kind of site',
+    caption: `One platform, every kind of site 🏘️🎓🏫🏨🏭🏥
+
+AreaConnector works for:
+🏘️ Estates
+🎓 Universities and polytechnics
+🏫 Primary and secondary schools
+🏨 Hotels
+🏭 Factories, plants and offices
+🏥 Hospitals
+
+Each one gets its own words and features: residents or students, units or wards, service charge or school fees.`,
+    tags: '#PropTech #Security #Nigeria',
+  },
 ];
 
 // ── How it works (journeys) ────────────────────────────────────────

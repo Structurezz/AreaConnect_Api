@@ -15,8 +15,17 @@ const socialPostSchema = new mongoose.Schema({
   idea: { kind: String, category: String, headline: String, sub: String, options: [String], points: [String], body: String },
   caption:   { type: String },
   captionEdited: { type: Boolean, default: false }, // admin overrode the generated caption
-  look:      { type: String },  // brand, mates, guard, christmas…
-  image:     { type: Buffer, select: false },        // rendered PNG
+  // The ad-studio spec the picture was drawn from (landing src/ads/SocialPost.jsx),
+  // and the admin's overrides on top of the default design (colours, layout,
+  // phone screen, headline, points…). design survives a redraw.
+  spec:      { type: mongoose.Schema.Types.Mixed },
+  design:    { type: mongoose.Schema.Types.Mixed },
+  postAs:    { type: String, enum: ['image', 'video'], default: 'image' },
+  image:     { type: Buffer, select: false },        // rendered PNG (1080×1350)
+  // Reel (postAs video): MP4 + poster frame in GridFS (bucket socialMedia).
+  media:     { videoId: mongoose.Schema.Types.ObjectId, posterId: mongoose.Schema.Types.ObjectId, seconds: Number, size: Number },
+  renderStatus: { type: String, enum: ['pending', 'rendering', 'done', 'failed'], default: 'pending', index: true },
+  renderError: String,
   renderedAt: Date,
   scheduledFor: { type: Date, index: true },
   slotTime:  String,            // "08:00" (Lagos); empty for one-off posts
@@ -28,6 +37,7 @@ const socialPostSchema = new mongoose.Schema({
   postUrl:   String,
   postedAt:  Date,
   error:     String,
+  look:      String,            // legacy (SVG renderer)
   instagram: {
     status:   { type: String, enum: ['posted', 'failed'] },
     caption:  String,           // as sent: links stripped, "link in bio", Instagram hashtags

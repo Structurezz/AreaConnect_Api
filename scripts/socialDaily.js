@@ -1,19 +1,15 @@
-// Daily social posts — preview, check the connections, or run a slot by hand.
+// Daily social posts — plan, preview, check connections, or run a slot.
 //
-// Usage:
 //   node scripts/socialDaily.js plan [days]
-//       The coming slots (time, format, topic). Posts nothing.
+//       The coming slots (time, format, topic, image or Reel). Posts nothing.
 //
-//   node scripts/socialDaily.js preview [format] [topic] [look] [outDir]
-//       Render images + captions without posting. No args = every upcoming
-//       slot today and tomorrow. format: feature | steps | sector | pricing |
-//       tip | fun | article. look: auto | brand | mates | guard | christmas…
-//
-//   node scripts/socialDaily.js all [outDir]
-//       Render every feature, journey and sector post (a contact sheet to review).
+//   node scripts/socialDaily.js preview [format] [topic] [--video] [--out dir]
+//       Draw posts without saving or posting. No format = every upcoming
+//       slot in the next day. Uses STUDIO_URL (default the live landing
+//       ads.html; point it at a local `npx vite` for unreleased designs).
 //
 //   node scripts/socialDaily.js check
-//       Confirm the Facebook / Instagram tokens and what they're allowed to do.
+//       Confirm the Instagram / Facebook tokens and the renderer (Chrome, ffmpeg).
 //
 //   node scripts/socialDaily.js run <slotNumber 1-4>
 //       Post that slot now (skips if it already ran today).
@@ -23,58 +19,49 @@ const mongoose = require('mongoose');
 const { join } = require('path');
 const { mkdir, writeFile } = require('fs/promises');
 const P = require('../services/social/publisher');
-const C = require('../services/social/content');
+const { renderStill, renderVideo, rendererStatus, studioUrl } = require('../services/social/studio');
 
-const [cmd, a1, a2, a3, a4] = process.argv.slice(2);
-
-async function save(outDir, name, r) {
-  await mkdir(outDir, { recursive: true });
-  const file = join(outDir, `${name}.png`);
-  await writeFile(file, r.png);
-  await writeFile(file.replace(/\.png$/, '.txt'), r.caption);
-  console.log(`\n🖼  ${file}\n${r.caption}`);
-}
+const args = process.argv.slice(2);
+const flag = (n) => args.includes(`--${n}`);
+const opt = (n, d) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : d; };
+const [cmd, a1, a2] = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1] === '--out'));
 
 async function main() {
   if (cmd === 'plan') {
-    for (const s of P.upcomingSlots({ days: Number(a1) || 3 })) {
-      console.log(`${s.scheduledFor.toISOString()}  ${s.slotTime}  ${s.format.padEnd(8)} ${s.topic}`);
-    }
+    for (const s of P.upcomingSlots({ days: Number(a1) || 3 })) console.log(`${s.scheduledFor.toISOString()}  ${s.slotTime}  ${s.format.padEnd(8)} ${s.postAs.padEnd(6)} ${s.topic}`);
     return;
   }
   if (cmd === 'check') {
     const fb = require('../services/social/facebook');
     const ig = require('../services/social/instagram');
-    console.log('Facebook:', fb.isFacebookConfigured() ? JSON.stringify(await fb.checkFacebookConnection().catch((e) => e.message), null, 2) : 'not configured');
-    console.log('Instagram:', ig.isInstagramEnabled() ? JSON.stringify(await ig.checkInstagramConnection().catch((e) => e.message), null, 2) : 'not enabled');
+    console.log('Renderer:', rendererStatus());
+    console.log('Instagram:', ig.isInstagramEnabled() ? JSON.stringify(await ig.checkInstagramConnection().catch((e) => e.message), null, 2) : 'not set up');
+    console.log('Facebook:', fb.isFacebookConfigured() ? JSON.stringify(await fb.checkFacebookConnection().catch((e) => e.message), null, 2) : 'not set up');
     return;
   }
-
   if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI not set');
   await mongoose.connect(process.env.MONGODB_URI);
   try {
     if (cmd === 'preview') {
-      const outDir = a4 || join(process.cwd(), 'tmp', 'social-preview');
-      const jobs = a1
-        ? [{ format: a1, topic: a2, template: a3 || 'auto' }]
-        : P.upcomingSlots({ days: 2 }).map((s) => ({ format: s.format, topic: s.topic, now: s.scheduledFor, slotTime: s.slotTime }));
+      const out = opt('out', join(process.cwd(), 'tmp', 'social-preview'));
+      await mkdir(out, { recursive: true });
+      const jobs = a1 ? [{ format: a1, topic: a2, postAs: flag('video') ? 'video' : 'image' }]
+        : P.upcomingSlots({ days: 1 }).map((s) => ({ format: s.format, topic: s.topic, now: s.scheduledFor, slotTime: s.slotTime, postAs: s.postAs }));
       for (const j of jobs) {
-        const r = await P.drawPost(j);
-        await save(outDir, `${r.format || j.format}-${r.topic}-${Date.now()}`, r);
+        const r = await P.composePost(j);
+        const name = join(out, `${r.format}-${r.topic}-${Date.now()}`);
+        await writeFile(`${name}.png`, await renderStill(r.spec));
+        await writeFile(`${name}.txt`, `${r.caption}\n\n--- studio: ${studioUrl(r.spec)}\n`);
+        if (j.postAs === 'video') await writeFile(`${name}.mp4`, (await renderVideo({ ...r.spec, size: 'story' }, { seconds: 12 })).video);
+        console.log(`🖼  ${name}.png${j.postAs === 'video' ? ' + .mp4' : ''}\n${r.caption}\n`);
       }
-    } else if (cmd === 'all') {
-      const outDir = a1 || join(process.cwd(), 'tmp', 'social-preview', 'all');
-      for (const [format, list] of [['feature', C.FEATURES], ['steps', C.STEPS], ['sector', C.SECTORS]]) {
-        for (const item of list) await save(outDir, `${format}-${item.key}`, await P.drawPost({ format, topic: item.key }));
-      }
-      await save(outDir, 'pricing', await P.drawPost({ format: 'pricing' }));
     } else if (cmd === 'run' && a1) {
       const idx = Number(a1) - 1;
       const slots = P.dailySlots();
       if (!(idx >= 0 && idx < slots.length)) throw new Error(`slot must be 1-${slots.length}`);
       console.log(await P.runDailySlot(idx, slots[idx]));
     } else {
-      console.log('Usage: node scripts/socialDaily.js plan | preview [format] [topic] [look] [outDir] | all [outDir] | check | run <slot>');
+      console.log('Usage: node scripts/socialDaily.js plan | preview [format] [topic] [--video] [--out dir] | check | run <slot>');
       process.exitCode = 1;
     }
   } finally {
@@ -82,7 +69,4 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`❌ ${err.message}`);
-  process.exitCode = 1;
-});
+main().then(() => process.exit(process.exitCode || 0), (err) => { console.error(`❌ ${err.message}`); process.exit(1); });

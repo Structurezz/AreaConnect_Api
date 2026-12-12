@@ -14,7 +14,7 @@
 // post as JPEG (Instagram accepts only JPEG photos).
 //
 // Env vars:
-//   INSTAGRAM_ENABLED       "true" to cross-post
+//   INSTAGRAM_ENABLED       Optional. "false" switches Instagram off; on whenever a token is set
 //   INSTAGRAM_ACCESS_TOKEN  The Instagram token
 //   INSTAGRAM_USER_ID       The Instagram account id (optional with an "IG" token)
 //   SOCIAL_MEDIA_SECRET     Optional. Signs the public media links (default JWT_SECRET)
@@ -36,7 +36,8 @@ const isIgLogin = (t) => t.startsWith('IG');
 const graphFor = (t) => `https://graph.${isIgLogin(t) ? 'instagram' : 'facebook'}.com/${VERSION}`;
 const fingerprint = (t) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 16);
 
-const isInstagramEnabled = () => process.env.INSTAGRAM_ENABLED === 'true' && Boolean(envToken());
+// Instagram works on its own: no Facebook Page is needed.
+const isInstagramEnabled = () => process.env.INSTAGRAM_ENABLED !== 'false' && Boolean(envToken());
 
 // The last refreshed token, unless the env token has been replaced since.
 async function token() {
@@ -98,16 +99,17 @@ async function checkInstagramConnection() {
 
 // ── Public media links ──────────────────────────────────────────────
 const secret = () => process.env.SOCIAL_MEDIA_SECRET || process.env.JWT_SECRET || '';
-const sign = (id) => crypto.createHmac('sha256', secret()).update(`ig:${id}:jpg`).digest('hex').slice(0, 32);
+const sign = (id, ext) => crypto.createHmac('sha256', secret()).update(`ig:${id}:${ext}`).digest('hex').slice(0, 32);
 
-function publicMediaUrl(id) {
+// ext: jpg (the picture, or a Reel's cover) or mp4 (the Reel).
+function publicMediaUrl(id, ext = 'jpg') {
   if (!secret()) throw new Error('Set SOCIAL_MEDIA_SECRET (or JWT_SECRET) to sign Instagram media links');
-  return `${API_URL}/api/social/ig/${id}/${sign(String(id))}.jpg`;
+  return `${API_URL}/api/social/ig/${id}/${sign(String(id), ext)}.${ext}`;
 }
 
-function verifyMediaSig(id, sig) {
+function verifyMediaSig(id, sig, ext = 'jpg') {
   if (!secret()) return false;
-  const a = Buffer.from(String(sig || '')), b = Buffer.from(sign(String(id)));
+  const a = Buffer.from(String(sig || '')), b = Buffer.from(sign(String(id), ext));
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
@@ -136,24 +138,31 @@ function instagramCaption(caption = '') {
   return text.length > 2200 ? `${text.slice(0, 2199)}…` : text;
 }
 
-// A container is made from the URL, Instagram fetches it, then it's published.
-async function publishInstagramPhoto({ imageUrl, caption }) {
+// A container is made from the URL, Instagram fetches and processes it,
+// then it's published. Photos take seconds; Reels a minute or two.
+async function publishContainer(params, timeoutMs) {
   const userId = await instagramUserId();
-  const { id } = await igPost(`/${userId}/media`, { image_url: imageUrl, caption: caption || '' });
-  const until = Date.now() + 60_000;
+  const { id } = await igPost(`/${userId}/media`, params);
+  const until = Date.now() + timeoutMs;
   for (;;) {
     const { status_code: code, status } = await igGet(id, 'status_code,status');
     if (code === 'FINISHED') break;
-    if (code === 'ERROR' || code === 'EXPIRED') throw new Error(`Instagram couldn't process the image: ${status || code}`);
-    if (Date.now() > until) throw new Error('Instagram is still processing the image — try again shortly');
-    await new Promise((r) => setTimeout(r, 3000));
+    if (code === 'ERROR' || code === 'EXPIRED') throw new Error(`Instagram couldn't process the media: ${status || code}`);
+    if (Date.now() > until) throw new Error('Instagram is still processing the media — try again shortly');
+    await new Promise((r) => setTimeout(r, 4000));
   }
   const { id: postId } = await igPost(`/${userId}/media_publish`, { creation_id: id });
   const { permalink } = await igGet(postId, 'permalink').catch(() => ({}));
   return { postId, postUrl: permalink || 'https://www.instagram.com/' };
 }
 
+const publishInstagramPhoto = ({ imageUrl, caption }) => publishContainer({ image_url: imageUrl, caption: caption || '' }, 60_000);
+
+const publishInstagramReel = ({ videoUrl, coverUrl, caption }) => publishContainer({
+  media_type: 'REELS', video_url: videoUrl, caption: caption || '', share_to_feed: 'true', ...(coverUrl ? { cover_url: coverUrl } : {}),
+}, 5 * 60_000);
+
 module.exports = {
   isInstagramEnabled, refreshInstagramToken, checkInstagramConnection, publicMediaUrl, verifyMediaSig, toJpeg,
-  instagramCaption, publishInstagramPhoto,
+  instagramCaption, publishInstagramPhoto, publishInstagramReel,
 };
