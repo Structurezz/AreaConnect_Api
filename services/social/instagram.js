@@ -15,7 +15,7 @@
 //
 // Env vars:
 //   INSTAGRAM_ENABLED       Optional. "false" switches Instagram off; on whenever a token is set
-//   INSTAGRAM_ACCESS_TOKEN  The Instagram token
+//   INSTAGRAM_ACCESS_TOKEN  The Instagram token (or INSTAGRAM_PAGE_ACCESS_TOKEN)
 //   INSTAGRAM_USER_ID       The Instagram account id (optional with an "IG" token)
 //   SOCIAL_MEDIA_SECRET     Optional. Signs the public media links (default JWT_SECRET)
 //   PUBLIC_API_URL          Public base URL of this API, where Instagram fetches media
@@ -31,7 +31,8 @@ const SITE_TEXT = 'area-connector.com';
 const VERSION = process.env.INSTAGRAM_GRAPH_VERSION || 'v21.0';
 const TOKEN_KEY = 'social.instagramToken';
 
-const envToken = () => (process.env.INSTAGRAM_ACCESS_TOKEN || '').trim();
+// INSTAGRAM_PAGE_ACCESS_TOKEN is accepted too (the name used in our .env).
+const envToken = () => (process.env.INSTAGRAM_ACCESS_TOKEN || process.env.INSTAGRAM_PAGE_ACCESS_TOKEN || '').trim();
 const isIgLogin = (t) => t.startsWith('IG');
 const graphFor = (t) => `https://graph.${isIgLogin(t) ? 'instagram' : 'facebook'}.com/${VERSION}`;
 const fingerprint = (t) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 16);
