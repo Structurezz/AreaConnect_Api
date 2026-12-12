@@ -412,8 +412,12 @@ async function prepareSlot(slot, { wait = false } = {}) {
 
 async function prepareUpcoming({ hours = 30, now = new Date() } = {}) {
   // Drafts at times the plan no longer has (posts a day changed): untouched
-  // ones go; ones an admin edited stay and still post at their time.
-  const orphans = await SocialPost.find({ status: 'draft', slotTime: { $exists: true, $nin: [null, ...dailySlots()] }, scheduledFor: { $gt: now }, captionEdited: { $ne: true } });
+  // ones go; any an admin touched (edited, restored, redesigned) stay and
+  // still post at their time.
+  const orphans = await SocialPost.find({
+    status: 'draft', slotTime: { $exists: true, $nin: [null, ...dailySlots()] }, scheduledFor: { $gt: now },
+    captionEdited: { $ne: true }, editedBy: { $in: [null, ''] },
+  });
   for (const o of orphans) {
     if (Object.keys(o.design || {}).length) continue;
     await media.deleteFile(o.media?.videoId);
