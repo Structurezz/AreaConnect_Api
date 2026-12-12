@@ -16,6 +16,9 @@ module.exports = {
   register:      rateLimit({ ...base, windowMs: 60 * 60 * 1000, max: 20 }),
   passwordReset: rateLimit({ ...base, windowMs: 60 * 60 * 1000, max: 10 }),
   contact:       rateLimit({ ...base, windowMs: 60 * 60 * 1000, max: 10 }),
+  // Landing visitor beacon: pageviews, 15 s heartbeats and events from one
+  // browser stay far below this; it only stops floods.
+  beacon:        rateLimit({ ...base, windowMs: 60 * 1000, max: 120 }),
   // Gate code checks: a guard scans a lot, but not hundreds a minute
   verifyCode:    rateLimit({ ...base, windowMs: 60 * 1000, max: 60, keyGenerator: (req) => String(req.user?._id || req.ip) }),
   // Alerts / safety reports email and push staff — cap per user

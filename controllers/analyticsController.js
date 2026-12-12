@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const axios = require('axios');
 const SiteVisit = require('../models/SiteVisit');
+const Visit = require('../models/Visit');
+const { siteVisitToVisit } = require('../utils/visitorUtils');
 
 const DAY_MS = 86_400_000;
 const SALT = process.env.ANALYTICS_IP_SALT || 'areaconnect-visitor-salt-v1';
@@ -130,11 +132,15 @@ exports.logVisit = async (req, res) => {
 
     // Async geo enrichment — don't make the client wait
     // Bots are skipped to save ip-api's 45/min quota for real visitors.
-    if (!isBot) resolveGeo(ip).then((geo) => {
-      if (geo) {
-        return SiteVisit.updateOne({ _id: visit._id }, { $set: geo }).catch(() => {});
-      }
-    });
+    // Cached landing builds from before the new beacon (/api/hit) still post
+    // here; mirror their pageviews into Visit (after the geo lookup) so the
+    // new Visitor insights page sees them. pageviewId "sv-<id>" keeps this
+    // idempotent with scripts/backfillVisits.js.
+    if (!isBot) resolveGeo(ip).then(async (geo) => {
+      if (geo) await SiteVisit.updateOne({ _id: visit._id }, { $set: geo }).catch(() => {});
+      const row = siteVisitToVisit({ ...visit.toObject(), ...(geo || {}) });
+      await Visit.updateOne({ pageviewId: row.pageviewId }, { $setOnInsert: row }, { upsert: true });
+    }).catch((err) => console.error('[logVisit → Visit]', err.message));
 
     return res.status(204).end();
   } catch (err) {

@@ -124,6 +124,9 @@ app.use('/api/admin/credits',     require('./routes/adminCredits'));
 app.use('/api/admin/onboarding',  require('./routes/adminOnboarding'));
 app.use('/api/admin/security',    require('./routes/adminSecurity'));
 app.use('/api/analytics', require('./routes/analytics'));
+// Landing-site visitor analytics: public beacon + super-admin reports
+app.use('/api/hit', require('./routes/track'));
+app.use('/api/admin/visitors', require('./routes/adminVisitors'));
 app.use('/api/calls', require('./routes/calls'));
 app.use('/api/safety', require('./routes/safety'));
 app.use('/api/public/avatar', require('./routes/publicAvatar'));

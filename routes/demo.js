@@ -251,7 +251,8 @@ router.post('/book', bookLimiter, async (req, res) => {
       })).catch(err => console.error('Demo host email error:', err));
     }
 
-    res.json({ ok: true, start: start.toISOString(), when, meetLink: joinLink, provider: provider(), invited: !!joinLink });
+    // id lets the landing's visitor beacon link this booking to the session.
+    res.json({ ok: true, id: booking._id, start: start.toISOString(), when, meetLink: joinLink, provider: provider(), invited: !!joinLink });
   } catch (err) {
     console.error('Demo booking error:', err.response?.data || err.message);
     res.status(500).json({ error: 'Could not book the call. Please try again.' });
