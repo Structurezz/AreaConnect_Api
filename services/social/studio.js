@@ -11,8 +11,8 @@
 //
 // Env vars:
 //   STUDIO_URL    The ad studio. Default https://area-connector.com/ads.html
-//   CHROME_PATH   Chrome / Chromium binary. Default: found on PATH (nixpacks
-//                 installs chromium; see nixpacks.toml) or the macOS app.
+//   CHROME_PATH   Chrome / Chromium binary. Default: found on PATH (the
+//                 Dockerfile installs chromium) or the macOS app.
 //   FFMPEG_PATH   Default: ffmpeg on PATH
 
 const { existsSync } = require('fs');
@@ -37,8 +37,9 @@ let chromePath;
 function findChrome() {
   if (chromePath !== undefined) return chromePath;
   const candidates = [
-    process.env.CHROME_PATH,
+    process.env.CHROME_PATH, process.env.PUPPETEER_EXECUTABLE_PATH,
     which('chromium'), which('chromium-browser'), which('google-chrome'), which('google-chrome-stable'),
+    '/usr/bin/chromium-browser', '/usr/bin/chromium', '/usr/lib/chromium/chromium',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ].filter(Boolean);
   chromePath = candidates.find((p) => existsSync(p)) || null;
@@ -47,7 +48,7 @@ function findChrome() {
 const ffmpegPath = () => process.env.FFMPEG_PATH || which('ffmpeg');
 
 function rendererStatus() {
-  return { chrome: Boolean(findChrome()), ffmpeg: Boolean(ffmpegPath()), studioUrl: STUDIO_URL };
+  return { chrome: Boolean(findChrome()), chromePath: findChrome(), ffmpeg: Boolean(ffmpegPath()), studioUrl: STUDIO_URL };
 }
 
 // Installed in the page before any of its scripts run.
@@ -87,7 +88,7 @@ let browserP = null;
 let idleTimer = null;
 async function browser() {
   const exe = findChrome();
-  if (!exe) throw new Error('No Chrome on this server — set CHROME_PATH (nixpacks.toml installs chromium on Railway)');
+  if (!exe) throw new Error('No Chrome on this server — set CHROME_PATH (the Dockerfile installs chromium)');
   if (!browserP) {
     const puppeteer = require('puppeteer-core');
     browserP = puppeteer.launch({
@@ -155,7 +156,7 @@ function renderStill(spec, { at = 2600 } = {}) {
 function renderVideo(spec, { seconds = 10 } = {}) {
   return serial(async () => {
     const ffmpeg = ffmpegPath();
-    if (!ffmpeg) throw new Error('ffmpeg is not installed on this server (nixpacks.toml installs it on Railway)');
+    if (!ffmpeg) throw new Error('ffmpeg is not installed on this server (the Dockerfile installs it)');
     const dir = await mkdtemp(join(tmpdir(), 'social-reel-'));
     const { page, step } = await openPost(spec);
     try {

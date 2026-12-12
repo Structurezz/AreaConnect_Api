@@ -546,7 +546,12 @@ async function tick(now = new Date()) {
     }
     if (Date.now() - lastPrepare > 60 * 6e4) {
       lastPrepare = Date.now();
-      const stuck = await SocialPost.find({ status: 'draft', renderStatus: { $in: ['pending', 'rendering'] }, updatedAt: { $lt: new Date(Date.now() - 20 * 6e4) } }).limit(5);
+      // Drafts left half-drawn by a restart, or that failed (e.g. before Chrome
+      // was installed), are drawn again.
+      const stuck = await SocialPost.find({
+        status: 'draft',
+        $or: [{ renderStatus: { $in: ['pending', 'rendering'] }, updatedAt: { $lt: new Date(Date.now() - 20 * 6e4) } }, { renderStatus: 'failed' }],
+      }).sort({ scheduledFor: 1 }).limit(8);
       for (const row of stuck) await renderRow(row);
       const made = await prepareUpcoming({ now }).catch((err) => (console.error('[social] prepare failed:', err.message), []));
       if (made.length) console.log(`[social] prepared drafts: ${made.join(', ')}`);
@@ -571,6 +576,7 @@ function startSocialScheduler() {
   const r = rendererStatus();
   console.log(`📣 Social posts: ENABLED (${dailySlots().join(', ')} Lagos; Chrome ${r.chrome ? 'found' : 'MISSING'}, ffmpeg ${r.ffmpeg ? 'found' : 'MISSING'})`);
   setTimeout(() => tick().catch((err) => console.error('[social] tick failed:', err.message)), 90_000);
+  if (!r.chrome) console.error('📣 Social posts: no Chrome found — pictures and Reels can\'t be drawn (set CHROME_PATH)');
   timer = setInterval(() => tick().catch((err) => console.error('[social] tick failed:', err.message)), 60_000);
 }
 

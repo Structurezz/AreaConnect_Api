@@ -1,7 +1,11 @@
 FROM node:20-alpine
+# Chromium + ffmpeg for the social-post renderer (services/social/studio.js):
+# posts are drawn in Chrome from the landing ad studio, Reels encoded with ffmpeg.
+RUN apk add --no-cache chromium ffmpeg nss freetype harfbuzz ca-certificates ttf-freefont
+ENV CHROME_PATH=/usr/bin/chromium-browser
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 COPY . .
 RUN mkdir -p uploads/qrcodes
 EXPOSE 5000

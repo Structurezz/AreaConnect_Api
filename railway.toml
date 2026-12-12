@@ -1,6 +1,8 @@
 [build]
-builder = "nixpacks"
-buildCommand = "npm install"
+# Dockerfile, not nixpacks: it installs Chromium and ffmpeg for the
+# social-post renderer.
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
 
 [deploy]
 startCommand = "node index.js"

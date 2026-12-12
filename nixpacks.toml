@@ -1,4 +1,0 @@
-# Chromium and ffmpeg for the social-post renderer (services/social/studio.js):
-# posts are drawn in Chrome from the landing ad studio, Reels encoded with ffmpeg.
-[phases.setup]
-nixPkgs = ["...", "chromium", "ffmpeg"]
