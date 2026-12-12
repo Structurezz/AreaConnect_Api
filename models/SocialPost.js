@@ -8,7 +8,7 @@ const socialPostSchema = new mongoose.Schema({
   slotKey:   { type: String, required: true, unique: true }, // "social:2026-12-12T08:00" or "social:manual:<id>"
   // Where it goes, chosen in admin. Empty = Facebook, plus Instagram when switched on.
   platforms: { type: [{ type: String, enum: ['facebook', 'instagram'] }], default: undefined },
-  format:    { type: String },  // feature | steps | sector | pricing | tip | fun | article
+  format:    { type: String },  // feature | steps | sector | pricing | tip | fun | article | upload
   topic:     { type: String },  // feature / journey / sector key, tip category or fun kind
   article:   { type: mongoose.Schema.Types.ObjectId, ref: 'Article', index: true },
   // Tip and fun posts: the words drawn (Gemini or the built-in bank).
@@ -26,6 +26,10 @@ const socialPostSchema = new mongoose.Schema({
   media:     { videoId: mongoose.Schema.Types.ObjectId, posterId: mongoose.Schema.Types.ObjectId, seconds: Number, size: Number },
   renderStatus: { type: String, enum: ['pending', 'rendering', 'done', 'failed'], default: 'pending', index: true },
   renderError: String,
+  renderId:  String,            // the newest render; only it may write its result
+  // Admin uploads (format "upload"): the original file in GridFS; a video is
+  // re-encoded into media.videoId for posting.
+  uploaded:  { rawId: mongoose.Schema.Types.ObjectId, name: String, contentType: String, size: Number },
   renderedAt: Date,
   scheduledFor: { type: Date, index: true },
   slotTime:  String,            // "08:00" (Lagos); empty for one-off posts

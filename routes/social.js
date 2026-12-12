@@ -11,7 +11,8 @@ const { topicsFor } = require('../services/social/content');
 const { isFacebookConfigured, updatePostMessage } = require('../services/social/facebook');
 const { isInstagramEnabled, verifyMediaSig, toJpeg } = require('../services/social/instagram');
 const { suggestCaptions, CAPTION_PRESETS, isAiConfigured } = require('../services/social/ai');
-const { rendererStatus, studioUrl, STUDIO_URL } = require('../services/social/studio');
+const { rendererStatus, studioUrl, STUDIO_URL, prepareImage } = require('../services/social/studio');
+const multer = require('multer');
 const D = require('../services/social/designs');
 const media = require('../services/social/media');
 
@@ -27,17 +28,31 @@ router.get('/ig/:id/:file', async (req, res) => {
     const row = await SocialPost.findById(req.params.id).select('+image').lean();
     if (!row) return res.status(404).end();
     if (ext === 'mp4') {
-      if (!row.media?.videoId) return res.status(404).end();
-      res.set({ 'Content-Type': 'video/mp4', 'Cache-Control': 'public, max-age=3600' });
-      return media.streamFile(row.media.videoId).on('error', () => res.status(404).end()).pipe(res);
+      // Instagram's fetcher wants a length (and may ask for ranges).
+      const info = row.media?.videoId && await media.stat(row.media.videoId);
+      if (!info) return res.status(404).end();
+      const range = /^bytes=(\d*)-(\d*)$/.exec(req.get('range') || '');
+      res.set({ 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=3600' });
+      if (range && (range[1] || range[2])) {
+        const start = range[1] ? Number(range[1]) : Math.max(0, info.length - Number(range[2]));
+        const end = range[1] && range[2] ? Math.min(Number(range[2]), info.length - 1) : info.length - 1;
+        if (start >= info.length || start > end) return res.status(416).set('Content-Range', `bytes */${info.length}`).end();
+        res.status(206).set({ 'Content-Range': `bytes ${start}-${end}/${info.length}`, 'Content-Length': String(end - start + 1) });
+        return media.streamFile(row.media.videoId, { start, end: end + 1 }).on('error', () => res.end()).pipe(res);
+      }
+      res.set('Content-Length', String(info.length));
+      return media.streamFile(row.media.videoId).on('error', () => res.end()).pipe(res);
     }
     // A Reel's cover is its poster frame; otherwise the picture.
     if (row.postAs === 'video' && row.media?.posterId) {
-      res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' });
-      return media.streamFile(row.media.posterId).on('error', () => res.status(404).end()).pipe(res);
+      const info = await media.stat(row.media.posterId);
+      if (!info) return res.status(404).end();
+      res.set({ 'Content-Type': 'image/jpeg', 'Content-Length': String(info.length), 'Cache-Control': 'public, max-age=3600' });
+      return media.streamFile(row.media.posterId).on('error', () => res.end()).pipe(res);
     }
     if (!row.image) return res.status(404).end();
-    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' }).send(toJpeg(Buffer.from(row.image.buffer || row.image)));
+    const jpg = toJpeg(Buffer.from(row.image.buffer || row.image));
+    res.set({ 'Content-Type': 'image/jpeg', 'Content-Length': String(jpg.length), 'Cache-Control': 'public, max-age=3600' }).end(jpg);
   } catch (err) {
     console.error('[social] ig media', err.message);
     res.status(500).end();
@@ -165,6 +180,45 @@ router.post('/posts', async (req, res) => {
 });
 
 // One post, for polling while it's being drawn.
+// The admin's own picture or video, with their own caption. A picture is
+// fitted to Instagram's shapes; a video is re-encoded to the Reel spec in
+// the background (renderStatus tracks it).
+const uploadFile = multer({ storage: multer.memoryStorage(), limits: { fileSize: 150 * 1024 * 1024, files: 1 } });
+router.post('/posts/upload', (req, res, next) => uploadFile.single('file')(req, res, (err) => (err ? res.status(400).json({ message: err.code === 'LIMIT_FILE_SIZE' ? 'That file is too big (150 MB max)' : err.message }) : next())), async (req, res) => {
+  try {
+    const file = req.file;
+    if (!file) return res.status(400).json({ message: 'Choose a picture or video' });
+    const video = /^video\//.test(file.mimetype);
+    if (!video && !/^image\/(jpeg|png|webp)$/.test(file.mimetype)) return res.status(400).json({ message: 'Use a JPEG, PNG or WebP picture, or an MP4 / MOV video' });
+    const caption = String(req.body?.caption || '').trim().slice(0, 2200);
+    if (!caption) return res.status(400).json({ message: 'Write a caption' });
+    let platforms = [];
+    try { platforms = JSON.parse(req.body?.platforms || '[]'); } catch { /* default */ }
+    platforms = P.PLATFORMS.filter((p) => platforms.includes(p));
+    const scheduledFor = req.body?.scheduledFor ? new Date(req.body.scheduledFor) : null;
+    if (scheduledFor && (Number.isNaN(+scheduledFor) || scheduledFor < new Date())) return res.status(400).json({ message: 'Pick a time in the future' });
+    const id = new mongoose.Types.ObjectId();
+    const base = {
+      _id: id, slotKey: `social:manual:${id}`, status: 'draft', format: 'upload', topic: file.originalname.slice(0, 80),
+      caption, captionEdited: true, editedBy: who(req), postAs: video ? 'video' : 'image',
+      ...(platforms.length ? { platforms } : {}), ...(scheduledFor ? { scheduledFor } : {}),
+      uploaded: { name: file.originalname.slice(0, 200), contentType: file.mimetype, size: file.size },
+    };
+    let row;
+    if (video) {
+      base.uploaded.rawId = await media.saveFile(file.buffer, file.originalname, file.mimetype);
+      row = await SocialPost.create({ ...base, renderStatus: 'pending' });
+      P.renderLater(row);
+    } else {
+      const image = await prepareImage(file.buffer);
+      row = await SocialPost.create({ ...base, image, renderStatus: 'done', renderedAt: new Date() });
+    }
+    res.status(201).json({ post: shape(row) });
+  } catch (err) {
+    fail(res, err, /picture|video|file/i.test(err.message) ? 400 : 500);
+  }
+});
+
 router.get('/posts/:id', async (req, res) => {
   try {
     const row = await findPost(req, res);
@@ -228,6 +282,13 @@ router.post('/posts/:id/redraw', async (req, res) => {
     if (!EDITABLE.includes(row.status)) return res.status(409).json({ message: `Can't change a post that is ${row.status}` });
     // design: the admin's overrides (colours, theme, layout, phone, text…).
     // keepWords (default true) keeps a tip / fun idea or the article.
+    if (row.format === 'upload') {
+      // Your own upload can't be redesigned; this just processes it again.
+      row.renderStatus = 'pending';
+      await row.save();
+      P.renderLater(row);
+      return res.json({ post: shape(row) });
+    }
     const { format, topic, design, postAs, keepWords = true, resetDesign = false } = req.body || {};
     if (format && !P.FORMATS.includes(format)) return res.status(400).json({ message: 'Unknown format' });
     if (postAs && !['image', 'video'].includes(postAs)) return res.status(400).json({ message: 'postAs must be image or video' });

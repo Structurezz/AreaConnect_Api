@@ -16,7 +16,7 @@
 //   FFMPEG_PATH   Default: ffmpeg on PATH
 
 const { existsSync } = require('fs');
-const { mkdtemp, rm, readFile } = require('fs/promises');
+const { mkdtemp, rm, readFile, writeFile } = require('fs/promises');
 const { tmpdir } = require('os');
 const { join } = require('path');
 const { execFile, execFileSync } = require('child_process');
@@ -95,6 +95,12 @@ async function browser() {
       executablePath: exe,
       headless: true,
       args: ['--no-sandbox', '--disable-dev-shm-usage', '--hide-scrollbars', '--font-render-hinting=none', '--disable-gpu'],
+    }).then((b) => {
+      // If Chrome dies (out of memory, crash), forget it so the next render
+      // starts a fresh one.
+      b.on('disconnected', () => { if (browserP && browserP.__b === b) browserP = null; });
+      browserP.__b = b;
+      return b;
     }).catch((err) => { browserP = null; throw err; });
   }
   return browserP;
@@ -110,9 +116,37 @@ function scheduleClose() {
   idleTimer.unref?.();
 }
 
+// Instagram Reels spec: H.264 High, yuv420p, 30 fps, closed GOP every 2 s,
+// ≤ 25 Mbps; AAC 48 kHz stereo; moov atom first.
+const REEL_ENCODE = [
+  '-c:v', 'libx264', '-profile:v', 'high', '-level', '4.1', '-preset', 'medium', '-crf', '20',
+  '-maxrate', '8M', '-bufsize', '16M', '-pix_fmt', 'yuv420p', '-r', String(FPS), '-g', String(FPS * 2), '-keyint_min', String(FPS * 2), '-sc_threshold', '0',
+  '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart',
+];
+
+const ffmpegRun = (bin, args) => new Promise((resolve, reject) => execFile(bin, args, { timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => (err ? reject(new Error(`ffmpeg: ${String(stderr || err.message).trim().slice(-300)}`)) : resolve(stdout))));
+
+// Renders run one at a time. Chrome's idle timer is stopped while a job
+// runs (a Reel can take minutes) and restarted when it ends.
 let queue = Promise.resolve();
 const serial = (fn) => {
-  const run = queue.then(fn, fn);
+  const job = async () => {
+    clearTimeout(idleTimer);
+    try {
+      return await fn();
+    } catch (err) {
+      // Chrome went away mid-render: start a fresh one and try once more.
+      if (!/Target closed|Connection closed|Session closed|disconnected|Protocol error/i.test(err.message)) throw err;
+      console.warn(`[studio] Chrome went away (${err.message.slice(0, 80)}) — retrying with a fresh browser`);
+      const b = browserP && (await browserP.catch(() => null));
+      browserP = null;
+      if (b) await b.close().catch(() => {});
+      return await fn();
+    } finally {
+      scheduleClose();
+    }
+  };
+  const run = queue.then(job, job);
   queue = run.catch(() => {});
   return run;
 };
@@ -167,13 +201,12 @@ function renderVideo(spec, { seconds = 10 } = {}) {
       }
       await page.close().catch(() => {});
       const out = join(dir, 'reel.mp4');
-      await new Promise((resolve, reject) => execFile(ffmpeg, [
+      await ffmpegRun(ffmpeg, [
         '-y', '-loglevel', 'error', '-framerate', String(FPS), '-i', join(dir, 'f%05d.jpg'),
-        // Silent audio track: Instagram and Facebook Reels reject video-only files more often.
-        '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-shortest',
-        '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(FPS),
-        '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', out,
-      ], { timeout: 5 * 60_000 }, (err) => (err ? reject(err) : resolve())));
+        // Silent audio: Instagram rejects some video-only Reels.
+        '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000', '-shortest',
+        ...REEL_ENCODE, out,
+      ]);
       const poster = await readFile(join(dir, `f${String(Math.min(frames - 1, 3 * FPS)).padStart(5, '0')}.jpg`));
       return { video: await readFile(out), poster, seconds: frames / FPS };
     } finally {
@@ -184,4 +217,63 @@ function renderVideo(spec, { seconds = 10 } = {}) {
   });
 }
 
-module.exports = { renderStill, renderVideo, rendererStatus, studioUrl, encodeSpec, STUDIO_URL, SIZES };
+// An uploaded video, re-encoded to the Reel spec: fits within 1080×1920
+// (keeps its shape), max 3 minutes, silent audio added if it has none.
+// Returns { video, poster, seconds }.
+function transcodeForReels(input) {
+  return serial(async () => {
+    const ffmpeg = ffmpegPath();
+    if (!ffmpeg) throw new Error('ffmpeg is not installed on this server');
+    const dir = await mkdtemp(join(tmpdir(), 'social-upload-'));
+    try {
+      const src = join(dir, 'in');
+      await writeFile(src, input);
+      const ffprobe = which('ffprobe') || ffmpeg.replace(/ffmpeg$/, 'ffprobe');
+      const probe = JSON.parse(await new Promise((resolve, reject) => execFile(ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', src], (e, out) => (e ? reject(new Error('That file isn\'t a video we can read')) : resolve(out)))));
+      if (!probe.streams?.some((st) => st.codec_type === 'video')) throw new Error('That file has no video in it');
+      const hasAudio = probe.streams.some((st) => st.codec_type === 'audio');
+      const seconds = Math.min(180, Number(probe.format?.duration) || 0);
+      const out = join(dir, 'reel.mp4');
+      await ffmpegRun(ffmpeg, [
+        '-y', '-loglevel', 'error', '-i', src,
+        ...(hasAudio ? [] : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000', '-shortest']),
+        '-t', '180', '-map', '0:v:0', '-map', hasAudio ? '0:a:0' : '1:a:0',
+        '-vf', "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1",
+        ...REEL_ENCODE, out,
+      ]);
+      const posterFile = join(dir, 'poster.jpg');
+      await ffmpegRun(ffmpeg, ['-y', '-loglevel', 'error', '-ss', String(Math.min(1, seconds / 2)), '-i', out, '-frames:v', '1', '-q:v', '3', posterFile]);
+      return { video: await readFile(out), poster: await readFile(posterFile), seconds };
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+}
+
+// An uploaded picture → JPEG Instagram accepts: aspect between 4:5 and
+// 1.91:1 (padded with white if it's outside), at most 1440 px wide.
+function prepareImage(input) {
+  return serial(async () => {
+    const ffmpeg = ffmpegPath();
+    if (!ffmpeg) throw new Error('ffmpeg is not installed on this server');
+    const dir = await mkdtemp(join(tmpdir(), 'social-img-'));
+    try {
+      const src = join(dir, 'in');
+      await writeFile(src, input);
+      const ffprobe = which('ffprobe') || ffmpeg.replace(/ffmpeg$/, 'ffprobe');
+      const probe = JSON.parse(await new Promise((resolve, reject) => execFile(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', src], (e, out) => (e ? reject(new Error('That file isn\'t a picture we can read (use JPEG or PNG)')) : resolve(out)))));
+      const { width: w, height: h } = probe.streams?.[0] || {};
+      if (!w || !h) throw new Error('That file isn\'t a picture we can read (use JPEG or PNG)');
+      let pw = w, ph = h;
+      if (w / h < 0.8) pw = Math.ceil(h * 0.8);
+      if (w / h > 1.91) ph = Math.ceil(w / 1.91);
+      const out = join(dir, 'out.jpg');
+      await ffmpegRun(ffmpeg, ['-y', '-loglevel', 'error', '-i', src, '-vf', `pad=${pw}:${ph}:(ow-iw)/2:(oh-ih)/2:white,scale='min(1440,iw)':-2`, '-frames:v', '1', '-q:v', '2', out]);
+      return readFile(out);
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+}
+
+module.exports = { prepareImage, transcodeForReels, renderStill, renderVideo, rendererStatus, studioUrl, encodeSpec, STUDIO_URL, SIZES };

@@ -24,12 +24,13 @@
 //   SOCIAL_DAILY_SLOTS          Comma-separated Lagos times. Default: 08:00,12:30,17:30,20:00
 //   SOCIAL_REEL_DAYS            Days the morning post is a Reel. Default: Mon,Wed,Fri ("" for none)
 
+const mongoose = require('mongoose');
 const SocialPost = require('../../models/SocialPost');
 const Article = require('../../models/Article');
 const Plan = require('../../models/Plan');
 const C = require('./content');
 const D = require('./designs');
-const { renderStill, renderVideo, rendererStatus } = require('./studio');
+const { renderStill, renderVideo, rendererStatus, transcodeForReels } = require('./studio');
 const { writeFun, writeTip } = require('./ai');
 const media = require('./media');
 const fb = require('./facebook');
@@ -276,29 +277,67 @@ async function composePost({ format, topic, now = new Date(), slotTime, idea, ar
 // Draw the row's picture (and Reel when it's posted as a video). Runs in the
 // background after a draft is made or changed; renderStatus tracks it.
 async function renderRow(row) {
-  const fresh = await SocialPost.findById(row._id);
+  // Each render gets an id. Only the newest render of a post may write its
+  // result, and files are only deleted once nothing points at them — two
+  // overlapping renders (switch to Reel, then save a design) used to delete
+  // the video the post still pointed at.
+  const renderId = new mongoose.Types.ObjectId().toString();
+  const fresh = await SocialPost.findByIdAndUpdate(row._id, { $set: { renderStatus: 'rendering', renderId }, $unset: { renderError: 1 } }, { new: true });
   if (!fresh) return null;
-  fresh.renderStatus = 'rendering';
-  fresh.renderError = undefined;
-  await fresh.save();
+  if (fresh.format === 'upload') return finishUpload(fresh, renderId);
+  let made = null;
   try {
-    fresh.image = await renderStill(fresh.spec);
+    const image = await renderStill(fresh.spec);
+    const set = { image, renderStatus: 'done', renderedAt: new Date() };
     if (fresh.postAs === 'video') {
       const { video, poster, seconds } = await renderVideo({ ...fresh.spec, size: 'story' }, { seconds: 12 });
-      const old = fresh.media || {};
-      const videoId = await media.saveFile(video, `reel-${fresh._id}.mp4`, 'video/mp4');
-      const posterId = await media.saveFile(poster, `reel-${fresh._id}.jpg`, 'image/jpeg');
-      fresh.media = { videoId, posterId, seconds, size: video.length };
-      await media.deleteFile(old.videoId);
-      await media.deleteFile(old.posterId);
+      made = {
+        videoId: await media.saveFile(video, `reel-${fresh._id}.mp4`, 'video/mp4'),
+        posterId: await media.saveFile(poster, `reel-${fresh._id}.jpg`, 'image/jpeg'),
+      };
+      set.media = { ...made, seconds, size: video.length };
     }
-    Object.assign(fresh, { renderStatus: 'done', renderedAt: new Date() });
+    const done = await SocialPost.findOneAndUpdate({ _id: fresh._id, renderId }, { $set: set }, { new: true });
+    if (!done) { // a newer render took over; drop ours
+      if (made) { await media.deleteFile(made.videoId); await media.deleteFile(made.posterId); }
+      return SocialPost.findById(fresh._id).select('+image');
+    }
+    if (fresh.media?.videoId && String(fresh.media.videoId) !== String(done.media?.videoId)) {
+      await media.deleteFile(fresh.media.videoId);
+      await media.deleteFile(fresh.media.posterId);
+    }
+    done.image = image;
+    return done;
   } catch (err) {
     console.error(`[social] render ${fresh._id} failed: ${err.message}`);
-    Object.assign(fresh, { renderStatus: 'failed', renderError: err.message });
+    if (made) { await media.deleteFile(made.videoId); await media.deleteFile(made.posterId); }
+    return SocialPost.findOneAndUpdate({ _id: fresh._id, renderId }, { $set: { renderStatus: 'failed', renderError: err.message } }, { new: true })
+      .then((r) => r || SocialPost.findById(fresh._id));
   }
-  await fresh.save();
-  return fresh;
+}
+
+// Admin uploads: a picture is ready as is; a video is re-encoded to
+// Instagram's Reel spec (H.264 + AAC, 30 fps, ≤1080×1920) so it's accepted.
+async function finishUpload(row, renderId) {
+  try {
+    const set = { renderStatus: 'done', renderedAt: new Date() };
+    if (row.postAs === 'video') {
+      const raw = await media.readFile(row.uploaded.rawId);
+      const { video, poster, seconds } = await transcodeForReels(raw);
+      const videoId = await media.saveFile(video, `upload-${row._id}.mp4`, 'video/mp4');
+      const posterId = await media.saveFile(poster, `upload-${row._id}.jpg`, 'image/jpeg');
+      set.media = { videoId, posterId, seconds, size: video.length };
+      set.image = poster; // list thumbnail
+    }
+    const done = await SocialPost.findOneAndUpdate({ _id: row._id, renderId }, { $set: set }, { new: true });
+    if (done && row.media?.videoId && String(row.media.videoId) !== String(set.media?.videoId)) {
+      await media.deleteFile(row.media.videoId); await media.deleteFile(row.media.posterId);
+    }
+    return done || SocialPost.findById(row._id);
+  } catch (err) {
+    console.error(`[social] upload ${row._id} failed: ${err.message}`);
+    return SocialPost.findOneAndUpdate({ _id: row._id, renderId }, { $set: { renderStatus: 'failed', renderError: err.message } }, { new: true });
+  }
 }
 
 // Fire-and-forget render (the studio queue runs one at a time).
@@ -383,6 +422,7 @@ async function pruneOld() {
   for (const row of stale) {
     await media.deleteFile(row.media.videoId);
     await media.deleteFile(row.media.posterId);
+    await media.deleteFile(row.uploaded?.rawId);
     row.media = undefined;
     await row.save();
   }
@@ -398,12 +438,16 @@ function platformsFor(row) {
 
 const isVideo = (row) => row.postAs === 'video' && row.media?.videoId;
 
+// Before posting: the picture (and Reel file) must really exist — a post
+// pointing at a missing video is drawn again rather than sent broken.
 async function ensureRendered(row) {
-  const has = row.renderStatus === 'done' && row.renderedAt && (row.postAs !== 'video' || row.media?.videoId);
-  if (has) return row;
+  let ok = row.renderStatus === 'done' && row.renderedAt;
+  if (ok && row.postAs === 'video') ok = Boolean(row.media?.videoId) && await media.exists(row.media.videoId);
+  if (ok && row.postAs !== 'video') ok = Boolean(row.image) || Boolean(await SocialPost.exists({ _id: row._id, image: { $exists: true } }));
+  if (ok) return row;
   const done = await renderRow(row);
   if (!done || done.renderStatus !== 'done') throw new Error(`The picture couldn't be drawn: ${done?.renderError || 'unknown error'}`);
-  Object.assign(row, { image: done.image, media: done.media, renderStatus: 'done', renderedAt: done.renderedAt });
+  Object.assign(row, { image: done.image, media: done.media, renderStatus: 'done', renderedAt: done.renderedAt, renderId: done.renderId });
   return row;
 }
 
@@ -543,6 +587,16 @@ async function tick(now = new Date()) {
         const res = await runDailySlot(i, t, now).catch((err) => ({ error: err.message }));
         console.log(`[social] slot ${t}:`, JSON.stringify(res));
       }
+    }
+    // One-off posts (incl. uploads) an admin scheduled for a time.
+    for (;;) {
+      const due = await SocialPost.findOneAndUpdate(
+        { slotKey: /^social:manual:/, status: 'draft', scheduledFor: { $lte: now, $gte: new Date(now - 6 * 36e5) }, renderStatus: 'done' },
+        { $set: { status: 'posting' } }, { new: true },
+      ).select('+image');
+      if (!due) break;
+      const res = await publishRow(due, due.editedBy ? `schedule (${due.editedBy})` : 'schedule');
+      console.log(`[social] scheduled one-off ${due._id}:`, JSON.stringify(res));
     }
     if (Date.now() - lastPrepare > 60 * 6e4) {
       lastPrepare = Date.now();

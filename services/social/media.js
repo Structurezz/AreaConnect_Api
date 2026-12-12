@@ -19,10 +19,21 @@ async function readFile(id) {
   return Buffer.concat(chunks);
 }
 
-const streamFile = (id) => bucket().openDownloadStream(oid(id));
+const streamFile = (id, range) => bucket().openDownloadStream(oid(id), range);
 
 async function deleteFile(id) {
   if (id) await bucket().delete(oid(id)).catch(() => {});
 }
 
-module.exports = { saveFile, readFile, streamFile, deleteFile };
+async function exists(id) {
+  if (!id) return false;
+  return Boolean(await mongoose.connection.db.collection('socialMedia.files').findOne({ _id: oid(id) }, { projection: { _id: 1 } }));
+}
+
+// { length, contentType } for serving with Content-Length.
+async function stat(id) {
+  const f = await mongoose.connection.db.collection('socialMedia.files').findOne({ _id: oid(id) });
+  return f ? { length: f.length, contentType: f.contentType || f.metadata?.contentType } : null;
+}
+
+module.exports = { saveFile, readFile, streamFile, deleteFile, exists, stat };
