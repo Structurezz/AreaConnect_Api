@@ -131,7 +131,9 @@ app.use('/api/social', require('./routes/social'));
 
 // Health check
 app.get('/health', (req, res) => {
-  res.json({ success: true, message: 'Estate Management API running', timestamp: new Date() });
+  // renderer: whether Chrome / ffmpeg are installed for social posts.
+  const { chrome, ffmpeg } = require('./services/social/studio').rendererStatus();
+  res.json({ success: true, message: 'Estate Management API running', timestamp: new Date(), renderer: { chrome, ffmpeg } });
 });
 
 // One-time demo seed endpoint
