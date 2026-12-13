@@ -8,7 +8,8 @@ const AgentTask = require('../models/AgentTask');
 const AgentActivity = require('../models/AgentActivity');
 const AgentReport = require('../models/AgentReport');
 const R = require('../services/team/runner');
-const { AGENTS, byKey, findJob } = require('../services/team/agents');
+const { AGENTS, byKey, findJob, subJobsFor, subInput, MAX_SUBS } = require('../services/team/agents');
+const SubAgent = require('../models/SubAgent');
 const { isAiConfigured } = require('../services/team/brain');
 
 router.use(authenticate, authorize('super_admin'));
@@ -22,7 +23,7 @@ router.get('/overview', async (req, res) => {
     await R.loadSettings();
     const since = new Date(Date.now() - 864e5);
     const [running, counts, waiting, lastDone, reports] = await Promise.all([
-      AgentTask.find({ status: 'running' }).select('agent title startedAt').lean(),
+      AgentTask.find({ status: 'running' }).select('agent title startedAt sub subName').lean(),
       AgentTask.aggregate([{ $match: { finishedAt: { $gte: since } } }, { $group: { _id: { agent: '$agent', status: '$status' }, n: { $sum: 1 } } }]),
       AgentTask.countDocuments({ status: 'needs_approval' }),
       AgentActivity.aggregate([{ $match: { agent: { $ne: 'you' } } }, { $sort: { at: -1 } }, { $group: { _id: '$agent', text: { $first: '$text' }, at: { $first: '$at' }, kind: { $first: '$kind' } } }]),
@@ -31,9 +32,10 @@ router.get('/overview', async (req, res) => {
     const next = R.nextRuns();
     const settings = R.getSettings();
     const queued = await AgentTask.aggregate([{ $match: { status: 'queued' } }, { $group: { _id: '$agent', n: { $sum: 1 } } }]);
+    const subs = await SubAgent.find({}).sort({ createdAt: 1 }).lean();
     const agents = AGENTS.map((a) => {
       const c = (s) => counts.find((x) => x._id.agent === a.key && x._id.status === s)?.n || 0;
-      const run = running.find((t) => t.agent === a.key);
+      const run = running.find((t) => t.agent === a.key && !t.sub);
       return {
         key: a.key, name: a.name, role: a.role, color: a.color, mission: a.mission,
         state: settings.paused?.[a.key] ? 'paused' : run ? 'working' : 'ready',
@@ -43,6 +45,11 @@ router.get('/overview', async (req, res) => {
         next: next[a.key].slice(0, 3),
         jobs: a.jobs.map((j) => ({ key: j.key, title: j.title, assignable: Boolean(j.assignable), inputs: j.inputs || '', at: j.at || null, every: j.every || null })),
         autopilotable: Boolean(a.autopilotable), autopilot: Boolean(settings.autopilot?.[a.key]),
+        subJobs: subJobsFor(a.key), maxSubs: MAX_SUBS,
+        subs: subs.filter((x) => x.parent === a.key).map((x) => {
+          const r = running.find((t) => String(t.sub) === String(x._id));
+          return { ...x, state: x.status === 'paused' ? 'paused' : r ? 'working' : 'ready', current: r ? { title: r.title, since: r.startedAt } : null, nextAt: x.status === 'active' ? new Date((Math.floor(Date.now() / (x.everyHours * 36e5)) + 1) * x.everyHours * 36e5) : null };
+        }),
       };
     });
     res.set('Cache-Control', 'no-store').json({
@@ -50,6 +57,71 @@ router.get('/overview', async (req, res) => {
       metrics: await R.metrics().catch(() => null), latestReports: reports,
       schedule: { morning: '07:00', standup: '09:00', tz: 'Africa/Lagos' },
     });
+  } catch (err) { fail(res, err); }
+});
+
+// ── Sub-agents ──────────────────────────────────────────────────────
+router.post('/subagents', async (req, res) => {
+  try {
+    const { parent, name, role = '', job, focus = '', everyHours = 6 } = req.body || {};
+    if (!byKey[parent]) return res.status(400).json({ message: 'Pick a department' });
+    if (!String(name || '').trim()) return res.status(400).json({ message: 'Give the sub-agent a name' });
+    const input = subInput(parent, job, focus);
+    if (!input) return res.status(400).json({ message: `${byKey[parent].name}'s sub-agents can't run that job` });
+    if (await SubAgent.countDocuments({ parent }) >= MAX_SUBS) return res.status(400).json({ message: `${byKey[parent].name} already has ${MAX_SUBS} sub-agents. Remove one first.` });
+    const sa = await SubAgent.create({ parent, name: String(name).trim().slice(0, 40), role: String(role).slice(0, 160), job, focus: String(focus).slice(0, 200), input, everyHours: Math.min(168, Math.max(1, Number(everyHours) || 6)), hiredBy: 'you' });
+    await R.log(parent, 'handoff', `You added ${sa.name} to my team: ${sa.focus || sa.role || findJob(parent, job).title} (every ${sa.everyHours} h)`);
+    R.emit('subagent', { subagent: sa.toObject() });
+    res.json({ subagent: sa });
+  } catch (err) { fail(res, err); }
+});
+
+router.patch('/subagents/:id', async (req, res) => {
+  try {
+    const sa = await SubAgent.findById(req.params.id);
+    if (!sa) return res.status(404).json({ message: 'Not found' });
+    const { status, name, role, focus, everyHours } = req.body || {};
+    if (status && ['active', 'paused'].includes(status)) sa.status = status;
+    if (name) sa.name = String(name).trim().slice(0, 40);
+    if (role != null) sa.role = String(role).slice(0, 160);
+    if (everyHours) sa.everyHours = Math.min(168, Math.max(1, Number(everyHours)));
+    if (focus != null) { sa.focus = String(focus).slice(0, 200); sa.input = subInput(sa.parent, sa.job, sa.focus) || sa.input; }
+    await sa.save();
+    if (status) await R.log(sa.parent, 'note', `${sa.name} ${status === 'paused' ? 'paused' : 'back to work'}`);
+    R.emit('subagent', { subagent: sa.toObject() });
+    res.json({ subagent: sa });
+  } catch (err) { fail(res, err); }
+});
+
+router.delete('/subagents/:id', async (req, res) => {
+  try {
+    const sa = await SubAgent.findByIdAndDelete(req.params.id);
+    if (!sa) return res.status(404).json({ message: 'Not found' });
+    await R.log(sa.parent, 'note', `${sa.name} left the team`);
+    R.emit('subagent', { removed: String(sa._id) });
+    res.json({ ok: true });
+  } catch (err) { fail(res, err); }
+});
+
+router.post('/subagents/:id/run', async (req, res) => {
+  try {
+    const sa = await SubAgent.findById(req.params.id);
+    if (!sa) return res.status(404).json({ message: 'Not found' });
+    res.json({ task: await R.runNow(sa.parent, sa.job, sa.input || {}, undefined, sa) });
+  } catch (err) { fail(res, err); }
+});
+
+// One department: its lead, sub-agents, recent work and feed.
+router.get('/departments/:key', async (req, res) => {
+  try {
+    const a = byKey[req.params.key];
+    if (!a) return res.status(404).json({ message: 'Not found' });
+    const [tasks, feed, subs] = await Promise.all([
+      AgentTask.find({ agent: a.key }).sort({ updatedAt: -1 }).limit(60).lean(),
+      AgentActivity.find({ agent: a.key }).sort({ at: -1 }).limit(60).lean(),
+      SubAgent.find({ parent: a.key }).sort({ createdAt: 1 }).lean(),
+    ]);
+    res.set('Cache-Control', 'no-store').json({ tasks, feed, subs });
   } catch (err) { fail(res, err); }
 });
 
@@ -139,6 +211,73 @@ router.post('/instruct', async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
+// Every email the team has written: waiting for approval, sent, failed or
+// turned down. One row per recipient.
+const EMAIL_JOBS = { 'tunde:outreach': 'Pitch', 'tunde:follow-up': 'Follow-up', 'ngozi:health': 'Customer check-in' };
+const keyOf = (job, e) => (job === 'health' ? e.estate : e.id);
+function emailRows(t) {
+  const kind = EMAIL_JOBS[`${t.agent}:${t.job}`];
+  const list = t.input?.prospects || t.input?.emails || [];
+  const r = t.result || {};
+  const failed = new Map((r.failed || []).map((f) => [f.id, f.error]));
+  const skipped = new Map((r.skipped || []).map((f) => [f.id, f.why]));
+  return list.map((e) => {
+    const key = keyOf(t.job, e);
+    let status = 'waiting', note = '';
+    if (t.status === 'rejected') status = 'turned_down';
+    else if (t.status === 'failed') { status = 'failed'; note = t.error || ''; }
+    else if (['done', 'approved'].includes(t.status)) {
+      if (failed.has(key)) { status = 'failed'; note = failed.get(key); }
+      else if (skipped.has(key)) { status = 'skipped'; note = skipped.get(key); }
+      else status = r.sent && !r.sent.includes(key) ? 'skipped' : 'sent';
+    }
+    return {
+      task: String(t._id), key, agent: t.agent, kind, status, note,
+      to: e.email, name: e.name || e.site || '', company: e.company || e.site || '', city: e.city || '',
+      subject: e.subject || `A calmer evening at ${e.company || 'your site'}`,
+      text: e.text || null, // pitch emails are the designed template: see the preview
+      createdAt: t.createdAt, decidedAt: t.finishedAt || null, decidedBy: t.decidedBy || null,
+    };
+  });
+}
+
+router.get('/emails', async (req, res) => {
+  try {
+    const q = { $or: Object.keys(EMAIL_JOBS).map((k) => ({ agent: k.split(':')[0], job: k.split(':')[1] })), status: { $in: ['needs_approval', 'done', 'approved', 'rejected', 'failed'] } };
+    if (req.query.agent) q.agent = req.query.agent;
+    const tasks = await AgentTask.find(q).sort({ createdAt: -1 }).limit(150).lean();
+    let rows = tasks.flatMap(emailRows);
+    const counts = rows.reduce((c, r) => ({ ...c, [r.status]: (c[r.status] || 0) + 1 }), {});
+    if (req.query.status) rows = rows.filter((r) => r.status === req.query.status);
+    if (req.query.q) { const n = String(req.query.q).toLowerCase(); rows = rows.filter((r) => [r.to, r.name, r.company, r.subject].some((x) => String(x || '').toLowerCase().includes(n))); }
+    res.set('Cache-Control', 'no-store').json({ items: rows.slice(0, 500), counts, total: Object.values(counts).reduce((a, b) => a + b, 0) });
+  } catch (err) { fail(res, err); }
+});
+
+// Exactly what the recipient sees (images inlined so the browser can show them).
+router.get('/emails/preview', async (req, res) => {
+  try {
+    const t = await AgentTask.findById(req.query.task).lean();
+    if (!t || !EMAIL_JOBS[`${t.agent}:${t.job}`]) return res.status(404).json({ message: 'Not found' });
+    const e = (t.input?.prospects || t.input?.emails || []).find((x) => String(keyOf(t.job, x)) === String(req.query.key));
+    if (!e) return res.status(404).json({ message: 'That email is no longer in the batch' });
+    let msg;
+    if (t.job === 'outreach') {
+      const Prospect = require('../models/Prospect');
+      const pr = (await Prospect.findById(e.id).lean()) || e;
+      const { sendPitchEmail } = require('../services/emailService');
+      msg = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city, preview: true });
+      for (const a of msg.attachments || []) {
+        const type = a.filename.endsWith('.gif') ? 'image/gif' : 'image/png';
+        msg.html = msg.html.split(`cid:${a.contentId}`).join(`data:${type};base64,${a.content.toString('base64')}`);
+      }
+    } else {
+      msg = require('../services/team/agents').buildPersonal({ to: e.email, subject: e.subject, text: e.text });
+    }
+    res.json({ to: msg.to, subject: msg.subject, replyTo: msg.reply_to || msg.replyTo || 'michael@area-connector.com', from: require('../services/emailService').FROM(), html: msg.html });
+  } catch (err) { fail(res, err); }
+});
+
 router.get('/reports', async (req, res) => {
   try {
     const q = { title: { $ne: 'In progress…' } };
@@ -154,7 +293,7 @@ router.post('/meetings/:kind', async (req, res) => {
     const kind = req.params.kind;
     if (!['morning', 'standup'].includes(kind)) return res.status(400).json({ message: 'Unknown meeting' });
     await R.loadSettings();
-    const report = await require('../services/team/meetings').holdNow(kind, { log: R.log, metrics: R.metrics, handoff: R.handoff, settings: R.getSettings() });
+    const report = await require('../services/team/meetings').holdNow(kind, { log: R.log, metrics: R.metrics, handoff: R.handoff, settings: R.getSettings(), emit: R.emit });
     res.json({ report });
   } catch (err) { fail(res, err); }
 });

@@ -274,7 +274,7 @@ exports.getSearchOptions = async (req, res) => {
 async function findProspects(body = {}) {
     if (!process.env.GEMINI_API_KEY) throw Object.assign(new Error('Gemini API key not configured'), { status: 503 });
 
-    const {
+    let {
       count = 25,
       states = [],          // state names; empty = nationwide
       zones = [],           // zone keys; narrows the nationwide pool
@@ -283,6 +283,11 @@ async function findProspects(body = {}) {
       keywords = '',        // free-text extra terms, e.g. "Lekki Phase 1", "serviced apartments"
       statesPerRun = 3,
     } = body;
+    // The AI team may send a list as text ("estate_manager, residents_assoc").
+    const asList = (v) => (Array.isArray(v) ? v : typeof v === 'string' && v.trim() ? v.split(/\s*[,;/]\s*|\s+and\s+/) : []).map((x) => String(x).trim()).filter(Boolean);
+    states = asList(states); zones = asList(zones); roles = asList(roles);
+    types = asList(types).map((t) => t.toLowerCase().replace(/[\s-]+/g, '_')).map((t) => (LEAD_TYPES[t] ? t : Object.keys(LEAD_TYPES).find((k) => t.includes(k.split('_')[0]) || LEAD_TYPES[k].label.toLowerCase().includes(t.replace(/_/g, ' ')))) ).filter(Boolean);
+    if (Array.isArray(keywords)) keywords = keywords.join(' ');
     const batchSize = Math.min(Math.max(Number(count) || 25, 5), 50);
     const perRun    = Math.min(Math.max(Number(statesPerRun) || 3, 1), 5);
 

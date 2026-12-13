@@ -28,14 +28,18 @@ const unsign = (t = '') => String(t).replace(/\n+\s*(best|kind regards|regards|w
 const getCfg = async (key, def) => (await AppConfig.findOne({ key }).lean())?.value ?? def;
 const setCfg = (key, value) => AppConfig.updateOne({ key }, { $set: { value } }, { upsert: true });
 
-// A plain, personal email from Michael (replies go to him).
-async function sendPersonal({ to, subject, text }) {
-  const { sendEmail, FROM } = require('../emailService');
-  if (!process.env.RESEND_API_KEY) throw new Error('RESEND_API_KEY not set');
+// A plain, personal email from Michael (replies go to him). buildPersonal
+// is also the admin's preview of exactly what goes out.
+function buildPersonal({ to, subject, text }) {
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#0f172a;max-width:560px">${
     esc(text).split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px">${p.replace(/\n/g, '<br>')}</p>`).join('')
   }<p style="margin:18px 0 0;color:#475569">Michael Orizu<br>Founder, AreaConnector<br><a href="${SITE}" style="color:#059669">area-connector.com</a></p></div>`;
-  const res = await sendEmail({ from: FROM(), to, subject, html, text: `${text}\n\nMichael Orizu\nFounder, AreaConnector\n${SITE}`, replyTo: 'michael@area-connector.com' });
+  return { to, subject, html, text: `${text}\n\nMichael Orizu\nFounder, AreaConnector\n${SITE}`, replyTo: 'michael@area-connector.com' };
+}
+async function sendPersonal(msg) {
+  const { sendEmail, FROM } = require('../emailService');
+  if (!process.env.RESEND_API_KEY) throw new Error('RESEND_API_KEY not set');
+  const res = await sendEmail({ from: FROM(), ...buildPersonal(msg) });
   if (res?.error) throw new Error(res.error.message || 'Email failed');
   return res;
 }
@@ -161,19 +165,19 @@ const tunde = {
       },
       async approve(ctx, task) {
         const { sendPitchEmail } = require('../emailService');
-        let sent = 0, failed = 0;
+        const out = { sent: [], failed: [], skipped: [] };
         for (const p of task.input.prospects || []) {
           const pr = await Prospect.findById(p.id);
-          if (!pr || pr.emailSentAt || pr.status !== 'new') continue;
+          if (!pr || pr.emailSentAt || pr.status !== 'new') { out.skipped.push({ id: p.id, why: 'already emailed or removed' }); continue; }
           try {
             const r = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city });
-            if (r?.skipped) continue;
+            if (r?.skipped) { out.skipped.push({ id: p.id, why: 'email is off on the server' }); continue; }
             pr.status = 'contacted'; pr.emailSentAt = new Date(); await pr.save();
-            sent++;
-          } catch (err) { failed++; console.warn('[team] pitch to', pr.email, err.message); }
+            out.sent.push(p.id);
+          } catch (err) { out.failed.push({ id: p.id, error: err.message }); console.warn('[team] pitch to', pr.email, err.message); }
           await new Promise((r) => setTimeout(r, 1200)); // gentle on the sender
         }
-        return { summary: `Emailed ${sent} prospect${sent === 1 ? '' : 's'}${failed ? ` (${failed} failed)` : ''}` };
+        return { summary: `Emailed ${out.sent.length} prospect${out.sent.length === 1 ? '' : 's'}${out.failed.length ? ` (${out.failed.length} failed)` : ''}`, result: { ...out, sentAt: new Date() } };
       },
     },
     {
@@ -206,18 +210,18 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
         return { summary: `Drafted ${drafts.length} follow-up email${drafts.length === 1 ? '' : 's'} to prospects who didn't reply`, approval: { emails: drafts } };
       },
       async approve(ctx, task) {
-        let sent = 0;
+        const out = { sent: [], failed: [], skipped: [] };
         for (const e of task.input.emails || []) {
           const pr = await Prospect.findById(e.id);
-          if (!pr || pr.followedUpAt || pr.status !== 'contacted') continue;
+          if (!pr || pr.followedUpAt || pr.status !== 'contacted') { out.skipped.push({ id: e.id, why: 'already followed up or replied' }); continue; }
           try {
             await sendPersonal({ to: pr.email, subject: e.subject, text: e.text });
             pr.followedUpAt = new Date(); await pr.save();
-            sent++;
-          } catch (err) { console.warn('[team] follow-up to', pr.email, err.message); }
+            out.sent.push(e.id);
+          } catch (err) { out.failed.push({ id: e.id, error: err.message }); console.warn('[team] follow-up to', pr.email, err.message); }
           await new Promise((r) => setTimeout(r, 1200));
         }
-        return { summary: `Sent ${sent} follow-up email${sent === 1 ? '' : 's'}` };
+        return { summary: `Sent ${out.sent.length} follow-up email${out.sent.length === 1 ? '' : 's'}`, result: { ...out, sentAt: new Date() } };
       },
     },
     {
@@ -257,7 +261,7 @@ const kemi = {
   jobs: [
     {
       key: 'seo-plan', title: 'Plan articles people are searching for', at: ['06:45'],
-      async run(ctx) {
+      async run(ctx, input = {}) {
         if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
         const m = await ctx.metrics();
         const titles = (await Article.find({ status: 'published' }).sort({ publishedAt: -1 }).limit(120).select('title').lean()).map((a) => a.title);
@@ -266,11 +270,12 @@ const kemi = {
 You are Kemi, AreaConnector's content and SEO marketer. Goal (the plan): articles that rank on Google and bring LAGOS ESTATE decision-makers to area-connector.com: estate and facility managers, residents' association chairmen and excos, property developers, security companies, and residents who'll push their estate to adopt it.
 What's working on the site:
 ${M.brief(m)}
-Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 5 estate article ideas with clear search intent that we have NOT covered. Our existing titles:
+Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 5 estate article ideas with clear search intent that we have NOT covered.${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles:
 ${titles.map((t) => `- ${t}`).join('\n')}
 Return ONLY JSON: [{"title": string (sentence case, contains the search phrase), "category": "Guide"|"Security"|"Payments"|"Community"|"Management"|"Product", "sector": "estate", "keyword": string, "why": string}]`, { search: true, temperature: 0.6, timeoutMs: 90_000 });
         const ideas = (Array.isArray(plan) ? plan : []).filter((p) => p.title && p.category).slice(0, 5);
-        await setCfg(PLAN_KEY, ideas);
+        // A focused batch (a sub-agent's) joins the queue; the daily plan replaces it.
+        await setCfg(PLAN_KEY, input.focus ? [...(await getCfg(PLAN_KEY, [])), ...ideas].slice(-15) : ideas);
         if (ideas.length) ctx.log('insight', `Content plan: ${ideas.map((i) => `“${i.title}”`).join(', ')}`);
         return { summary: `Planned ${ideas.length} search-led articles`, result: { ideas } };
       },
@@ -397,17 +402,43 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
         return { summary: `Drafted ${emails.length} check-in email${emails.length === 1 ? '' : 's'} to quiet customers`, approval: { emails } };
       },
       async approve(ctx, task) {
-        let sent = 0;
+        const out = { sent: [], failed: [], skipped: [] };
         for (const e of task.input.emails || []) {
-          try { await sendPersonal({ to: e.email, subject: e.subject, text: e.text }); sent++; } catch (err) { console.warn('[team] check-in to', e.email, err.message); }
+          try { await sendPersonal({ to: e.email, subject: e.subject, text: e.text }); out.sent.push(e.estate); } catch (err) { out.failed.push({ id: e.estate, error: err.message }); console.warn('[team] check-in to', e.email, err.message); }
         }
-        return { summary: `Sent ${sent} check-in email${sent === 1 ? '' : 's'}` };
+        return { summary: `Sent ${out.sent.length} check-in email${out.sent.length === 1 ? '' : 's'}`, result: { ...out, sentAt: new Date() } };
       },
     },
   ],
 };
 
 const AGENTS = [bayo, ada, tunde, kemi, ngozi];
+
+// Sub-agents: which of its lead's jobs each may run, and how its focus (plain
+// words) becomes that job's input.
+const LAGOS_RE = /lekki|ajah|ikoyi|victoria island|magodo|gbagada|ikeja|surulere|yaba|sangotedo|chevron|ikota|lagos/i;
+const SUB_JOBS = {
+  tunde: {
+    prospects: (f) => {
+      const types = /security|guard/i.test(f) ? ['security_company'] : /develop/i.test(f) ? ['developer'] : /residents|association|chair|cda/i.test(f) ? ['residents_assoc'] : /facility|fm\b|manag/i.test(f) ? ['estate_manager'] : undefined;
+      return { states: ['Lagos'], ...(types ? { types } : {}), keywords: f };
+    },
+    'demo-prep': () => ({}),
+  },
+  kemi: { 'seo-plan': (f) => ({ focus: f }) },
+  ada: {
+    'social-post': (f) => ({
+      format: /tip/i.test(f) ? 'tip' : /fun|question|poll/i.test(f) ? 'fun' : /estate|solution|sector/i.test(f) ? 'sector' : 'feature',
+      ...(/estate|solution|sector/i.test(f) ? { topic: 'estate' } : {}),
+      postAs: /reel|video/i.test(f) ? 'video' : 'image',
+    }),
+  },
+  ngozi: { health: () => ({}) },
+  bayo: { pulse: () => ({}) },
+};
+const MAX_SUBS = 3;
+const subJobsFor = (agent) => Object.keys(SUB_JOBS[agent] || {}).map((k) => ({ key: k, title: findJob(agent, k)?.title || k }));
+const subInput = (agent, job, focus = '') => (SUB_JOBS[agent]?.[job] ? SUB_JOBS[agent][job](String(focus)) : null);
 const byKey = Object.fromEntries(AGENTS.map((a) => [a.key, a]));
 const findJob = (agent, job) => byKey[agent]?.jobs.find((j) => j.key === job) || null;
 
@@ -423,11 +454,11 @@ async function handoffs(ctx, moves, from) {
     const job = findJob(mv.agent, mv.job);
     if (!job?.assignable || !mv.title) continue;
     if (made.some((x) => x.agent === mv.agent && x.job === mv.job)) continue;
-    if (await AgentTask.exists({ agent: mv.agent, job: mv.job, status: 'queued' })) continue;
+    if (await AgentTask.exists({ agent: mv.agent, job: mv.job, status: 'queued', sub: null })) continue;
     const t = await ctx.handoff(mv.agent, mv.job, String(mv.title).slice(0, 200), mv.input && typeof mv.input === 'object' ? mv.input : {}, from);
     made.push({ agent: mv.agent, job: mv.job, title: t.title, task: t._id });
   }
   return made;
 }
 
-module.exports = { AGENTS, byKey, findJob, assignableList, handoffs, sendPersonal };
+module.exports = { AGENTS, byKey, findJob, assignableList, handoffs, sendPersonal, buildPersonal, SUB_JOBS, MAX_SUBS, subJobsFor, subInput, LAGOS_RE };

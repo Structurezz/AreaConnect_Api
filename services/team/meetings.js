@@ -13,7 +13,8 @@ const AgentTask = require('../../models/AgentTask');
 const AgentActivity = require('../../models/AgentActivity');
 const AgentReport = require('../../models/AgentReport');
 const User = require('../../models/User');
-const { AGENTS, byKey, assignableList, handoffs } = require('./agents');
+const { AGENTS, byKey, assignableList, handoffs, subJobsFor, subInput, MAX_SUBS } = require('./agents');
+const SubAgent = require('../../models/SubAgent');
 const { think, isAiConfigured, COMPANY } = require('./brain');
 const M = require('./metrics');
 
@@ -148,6 +149,11 @@ async function standup(now, day, team) {
   const m = await M.snapshot(now);
   const work = await lastDay(now);
   const asks = await instructions(now);
+  const subs = await SubAgent.find({}).lean();
+  const crew = AGENTS.map((a) => {
+    const mine = subs.filter((x) => x.parent === a.key);
+    return `- ${a.name}: ${mine.length ? mine.map((x) => `${x.name} (${x.status}, ${x.focus || x.job}, every ${x.everyHours} h${x.stats?.lastSummary ? `; last: ${x.stats.lastSummary}` : ''})`).join('; ') : 'no sub-agents yet'}. Can hire for: ${subJobsFor(a.key).map((j) => `"${j.key}" (${j.title})`).join(', ') || 'nothing'}`;
+  }).join('\n');
   let r = null;
   if (isAiConfigured()) {
     r = await think(`${COMPANY}
@@ -160,12 +166,16 @@ ${M.brief(m)}
 What each did:
 ${factsFor(work)}
 ${asks ? `\nMichael's instructions to the team (act on them):\n${asks}\n` : ''}
+Each lead can hire sub-agents: small specialists that run one of the lead's jobs with a fixed focus on their own schedule (max ${MAX_SUBS} per lead). Current crews:
+${crew}
+If a lead clearly needs more hands for THE PLAN, they may propose at most ONE hire in this meeting (or none). The focus must be specific (e.g. "facility management companies in Lekki and Ajah").
+
 Action items must be real jobs from this list (2–5 of them):
 ${assignableList()}
 
 Each action's title says exactly what and why in one line (e.g. "Find estate managers in Lekki and Ajah: Lagos sends most of our visitors"), never just the job's name, and its input fills in the specifics.
 
-Return ONLY JSON: {"headline": string, "transcript": [{"agent": "bayo"|"ada"|"tunde"|"kemi"|"ngozi", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}]}`, { temperature: 0.8 }).catch(() => null);
+Return ONLY JSON: {"headline": string, "transcript": [{"agent": "bayo"|"ada"|"tunde"|"kemi"|"ngozi", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}], "hires": [{"parent": string, "name": string (2–3 words, e.g. "Lekki scout"), "role": string (one line), "job": string, "focus": string, "everyHours": number (3–24), "why": string}]}`, { temperature: 0.8 }).catch(() => null);
   }
   const transcript = (r?.transcript || []).filter((l) => byKey[l.agent] && l.text).map((l) => ({ agent: l.agent, text: String(l.text).slice(0, 600) }));
   if (!transcript.length) {
@@ -177,6 +187,15 @@ Return ONLY JSON: {"headline": string, "transcript": [{"agent": "bayo"|"ada"|"tu
   }
   const ctx = { handoff: (to, job, title, input, from) => team.handoff(to, job, title, input, from || 'standup') };
   const actions = await handoffs(ctx, r?.actions || [], 'standup');
+  // At most one hire a meeting, within the lead's cap and jobs.
+  for (const h of (r?.hires || []).slice(0, 1)) {
+    const input = subInput(h.parent, h.job, h.focus);
+    if (!input || !h.name) continue;
+    if (await SubAgent.countDocuments({ parent: h.parent }) >= MAX_SUBS) continue;
+    const sa = await SubAgent.create({ parent: h.parent, name: String(h.name).slice(0, 40), role: String(h.role || '').slice(0, 160), job: h.job, focus: String(h.focus || '').slice(0, 200), input, everyHours: Math.min(24, Math.max(3, Number(h.everyHours) || 6)), hiredBy: h.parent, why: String(h.why || '').slice(0, 300) });
+    await team.log(h.parent, 'handoff', `Hired ${sa.name}: ${sa.role || sa.focus} (every ${sa.everyHours} h)${sa.why ? `. Why: ${sa.why}` : ''}`);
+    team.emit?.('subagent', { subagent: sa.toObject() });
+  }
   const report = await AgentReport.findOneAndUpdate(
     { kind: 'standup', day },
     { $set: { title: `Standup · ${new Date(now).toLocaleDateString('en-GB', { timeZone: 'Africa/Lagos', weekday: 'long', day: 'numeric', month: 'long' })}`, headline: r?.headline || transcript[0].text.slice(0, 160), metrics: m, transcript, actions, ai: Boolean(r) } },

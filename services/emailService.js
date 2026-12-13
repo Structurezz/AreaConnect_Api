@@ -1206,8 +1206,10 @@ const getPitchAssets = () => {
   return pitchAssets;
 };
 
-const sendPitchEmail = async ({ to, name, title, company, city }) => {
-  if (!process.env.RESEND_API_KEY) return { skipped: true };
+// preview: true returns the message ({ subject, html, attachments… }) without
+// sending it, for admin → AI team's email previews.
+const sendPitchEmail = async ({ to, name, title, company, city, preview = false }) => {
+  if (!process.env.RESEND_API_KEY && !preview) return { skipped: true };
 
   const REPLY_TO  = 'michael@area-connector.com';
   const REGISTER  = 'https://manager.area-connector.com/register';
@@ -1272,7 +1274,7 @@ const sendPitchEmail = async ({ to, name, title, company, city }) => {
             <div style="font-size:13px;line-height:1.5;color:${C.body};margin-top:3px;">${d}</div>
           </td>`).join('');
 
-  const { error } = await sendEmail({
+  const message = {
     from: FROM(),
     reply_to: REPLY_TO,
     to,
@@ -1374,7 +1376,9 @@ const sendPitchEmail = async ({ to, name, title, company, city }) => {
 </td></tr></table>
 </td></tr></table>
 </body></html>`,
-  });
+  };
+  if (preview) return message;
+  const { error } = await sendEmail(message);
   // Resend reports failures in the response rather than throwing
   if (error) throw Object.assign(new Error(error.message), { name: error.name, statusCode: error.statusCode });
 
@@ -2108,6 +2112,7 @@ const sendDuesEnforcementEmail = async ({ to, name, estateName, kind, subject, l
 module.exports = {
   sendEmail,
   FROM,
+  getPitchAssets,
   sendDuesEnforcementEmail,
   sendPodcastInviteEmail,
   sendManagerOnboardEmail,
