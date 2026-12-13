@@ -160,7 +160,8 @@ exports.preRegisterVisitor = async (req, res) => {
 // Email / SMS the code to the visitor (non-blocking)
 async function sendPassToVisitor(visitor, hostName) {
   const { visitorName, visitorPhone, visitorEmail, visitorCode, qrCodeUrl, expectedDate } = visitor;
-  const estate = await require('../models/Estate').findById(visitor.estateId).select('name');
+  const estate = await require('../models/Estate').findById(visitor.estateId).select('name isDemo');
+  if (estate?.isDemo) return; // the demo site never texts or emails a visitor (utils/demoSite)
   const estateName = estate?.name || 'Estate';
   const place = publicPlace(await placeForUnit(visitor.hostUnitId?._id || visitor.hostUnitId).catch(() => null));
 

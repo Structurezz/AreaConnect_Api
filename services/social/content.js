@@ -6,6 +6,7 @@
 // Formats:
 //   feature  one feature: headline, four benefits, a mock of the screen
 //   steps    how something works, start to finish, in 3–4 steps
+//   journey  a Reel recorded on the real apps (demo site), with voiceover
 //   sector   one solution (estates, schools, hospitals…) and six features
 //   pricing  live plans from the Plan collection
 //   tip      a practical security / management tip (Gemini, or the bank below)
@@ -541,6 +542,53 @@ No forgotten passes, no guests' visitors wandering in after they've left.`,
   },
 ];
 
+// ── Journey Reels: screen recordings of the real apps ──────────────
+// Recorded on the AreaConnector demo site (services/social/journeys.js).
+// steps: the key the studio falls back to if the demo site isn't set up.
+const JOURNEYS = [
+  {
+    key: 'visitor', steps: 'visitor-journey', path: '/mates',
+    eyebrow: 'Real app · Visitor pass to gate check-in',
+    caption: `This is the real AreaConnector app, start to finish: a guest invited, checked in at the gate, and the host told they've arrived 👇
+
+1️⃣ In AreaMates, tap Invite and type your guest's name. That's it.
+2️⃣ A pass is made instantly: a QR code and a 6-digit code 🔐
+3️⃣ Share it on WhatsApp in one tap, with directions to the gate 📲
+4️⃣ At the gate, the guard types the code (or scans the QR) and sees exactly who they're visiting 🛡️
+5️⃣ One tap checks them in, and the time is logged ⏱️
+6️⃣ Back in AreaMates, you see they've arrived ✅
+
+No calling the gate, no "who you come see?", no exercise book. Under a minute, for real.`,
+    tags: '#VisitorManagement #HowItWorks #SmartEstate #EstateLife',
+  },
+  {
+    key: 'dues', steps: 'payment-journey', path: '/mates',
+    eyebrow: 'Real app · Paying service charge',
+    caption: `What paying service charge looks like in the real AreaMates app 💳👇
+
+1️⃣ Open Payments and see exactly what you owe, with due dates
+2️⃣ Every bill comes with a proper invoice 🧾
+3️⃣ Tap Pay, check the details, and pay by card, bank transfer or USSD through Paystack
+4️⃣ Your receipt is saved in the app, ready whenever the committee asks 📂
+
+Managers see who has paid in real time, and the money lands in the estate wallet. No envelopes, no "I sent it last week", no spreadsheets.`,
+    tags: '#ServiceCharge #Paystack #PropertyManagement #EstateLife',
+  },
+  {
+    key: 'sos', steps: 'sos-journey', path: '/mates',
+    eyebrow: 'Real app · SOS to the guard',
+    caption: `Seconds matter. Here's what really happens when a resident presses SOS on AreaConnector 🚨👇
+
+1️⃣ The resident presses SOS in AreaMates and confirms
+2️⃣ The guard's phone sounds a siren at once, showing who raised it and where 🔊
+3️⃣ The guard taps "I'm on it", and the resident knows help is coming 🏃🏽‍♂️
+4️⃣ Once it's handled, it's resolved, and managers can follow every step live 👀
+
+We hope you never need it. If you do, it's one press away.`,
+    tags: '#Safety #Emergency #EstateSecurity #SecurityTech',
+  },
+];
+
 // ── Solutions ───────────────────────────────────────────────────────
 // tiles: [icon, title, one line]. Six per sector.
 const SECTORS = [
@@ -756,18 +804,20 @@ const FUN = {
 const featureByKey = (k) => FEATURES.find((f) => f.key === k);
 const stepsByKey = (k) => STEPS.find((s) => s.key === k);
 const sectorByKey = (k) => SECTORS.find((s) => s.key === k);
+const journeyByKey = (k) => JOURNEYS.find((j) => j.key === k);
 
 // Topics for a format, for rotation and the admin's topic picker.
 function topicsFor(format) {
   if (format === 'feature') return FEATURES.map(({ key, eyebrow }) => ({ key, label: eyebrow }));
   if (format === 'steps') return STEPS.map(({ key, eyebrow }) => ({ key, label: eyebrow }));
   if (format === 'sector') return SECTORS.map(({ key, label }) => ({ key, label }));
+  if (format === 'journey') return JOURNEYS.map(({ key, eyebrow }) => ({ key, label: eyebrow }));
   if (format === 'tip') return TIP_CATEGORIES.map((c) => ({ key: c.toLowerCase(), label: c }));
   if (format === 'fun') return FUN_ORDER.map((k) => ({ key: k, label: FUN_KINDS[k].label }));
   return [];
 }
 
 module.exports = {
-  SITE, TRIAL, BASE_TAGS, FEATURES, STEPS, SECTORS, TIPS, TIP_CATEGORIES, FUN, FUN_KINDS, FUN_ORDER,
-  featureByKey, stepsByKey, sectorByKey, topicsFor,
+  SITE, TRIAL, BASE_TAGS, FEATURES, STEPS, JOURNEYS, SECTORS, TIPS, TIP_CATEGORIES, FUN, FUN_KINDS, FUN_ORDER,
+  featureByKey, stepsByKey, sectorByKey, journeyByKey, topicsFor,
 };

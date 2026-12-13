@@ -78,6 +78,10 @@ const estateSchema = new mongoose.Schema({
     },
   },
   isActive: { type: Boolean, default: true },
+  // The AreaConnector demo site (scripts/setupDemoSite.js, utils/demoSite):
+  // used to record social Reels. Never emails / SMSes anyone, and is left out
+  // of platform stats and estate lists unless asked for.
+  isDemo: { type: Boolean, default: false, index: true },
 }, { timestamps: true });
 
 // Generate a unique 6-char estate invite code before saving

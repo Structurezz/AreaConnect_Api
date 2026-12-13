@@ -7,7 +7,14 @@ const getResend = () => new Resend(process.env.RESEND_API_KEY);
 // Every single send goes through here so the logo attachment is never missed
 // Resend reports most failures (bad sender, invalid address, unverified domain)
 // in the response instead of throwing, so log them here or they vanish.
+// Demo-site addresses (@demo.area-connector.com, utils/demoSite) are
+// dropped: they're not real inboxes, and bounces hurt the sender domain.
+const { isDemoEmail } = require('../utils/demoSite');
+const dropDemo = (to) => (Array.isArray(to) ? to.filter((t) => !isDemoEmail(t)) : (isDemoEmail(to) ? null : to));
 const sendEmail = async (payload) => {
+  const to = dropDemo(payload.to);
+  if (!to || (Array.isArray(to) && !to.length)) return { skipped: true, demo: true };
+  payload = { ...payload, to };
   const res = await getResend().emails.send(withLogo(payload));
   if (res?.error) console.error(`[email] "${payload.subject}" to ${payload.to} failed:`, res.error.message || res.error);
   return res;
@@ -1807,7 +1814,7 @@ const sendEmergencyAlertEmails = async ({ recipients, alert, estateName, raisedB
   if (!process.env.RESEND_API_KEY || !recipients?.length) return { skipped: true, sent: 0 };
   const label   = ALERT_TYPE_LABEL[alert.type] || 'Alert';
   const subject = `🚨 ${isBroadcast ? 'Emergency broadcast' : label}: ${alert.title || label} — ${estateName}`;
-  const emails  = recipients.map((r) => ({
+  const emails  = recipients.filter((r) => !isDemoEmail(r.email)).map((r) => ({
     from: FROM(),
     to: r.email,
     subject,

@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Draws one frame of a journey Reel (1080×1920): the AreaConnector frame
+     around a real screenshot of the app. Only the frame is designed here;
+     the phone screen is always the real app (see journeys.js). -->
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;800;900&display=block" rel="stylesheet">
+<style>
+  :root { --navy: #0b1626; --navy2: #12233a; --em: #10b981; --em2: #34d399; --ink: #e8f1ee; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1920px; overflow: hidden; background: var(--navy); }
+  #stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; font-family: Inter, system-ui, sans-serif; color: #fff;
+    background: radial-gradient(ellipse 760px 900px at 50% 70%, rgba(16,185,129,.28), transparent 70%), radial-gradient(ellipse 600px 500px at 100% 0%, rgba(16,185,129,.16), transparent 70%), linear-gradient(170deg, var(--navy2), var(--navy) 55%); }
+  .grid { position: absolute; inset: 0; opacity: .07; background-image: linear-gradient(rgba(255,255,255,.6) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.6) 1px, transparent 1px); background-size: 72px 72px; mask-image: linear-gradient(#000, transparent 60%); }
+  #logo { position: absolute; left: 64px; top: 56px; height: 88px; width: auto; }
+  #app { position: absolute; right: 64px; top: 72px; display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 28px; padding: 12px 24px 12px 14px; border-radius: 40px; background: rgba(255,255,255,.08); border: 1.5px solid rgba(255,255,255,.14); }
+  #app i { width: 30px; height: 30px; border-radius: 9px; display: block; }
+
+  /* caption */
+  #cap { position: absolute; left: 72px; right: 72px; top: 190px; height: 300px; }
+  #cap .eyebrow { display: inline-flex; align-items: center; gap: 12px; font-weight: 800; font-size: 26px; letter-spacing: 5px; text-transform: uppercase; color: var(--em2); }
+  #cap .eyebrow b { display: inline-grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: var(--em); color: var(--navy); letter-spacing: 0; font-size: 26px; font-weight: 900; }
+  #cap .headline { margin-top: 20px; font-weight: 800; font-size: 66px; line-height: 1.08; letter-spacing: -1.5px; color: #fff; }
+  #cap .headline em { font-style: normal; color: var(--em2); }
+
+  /* phone: a 390×844 page under a 44pt status bar */
+  #phone { --w: 520px; --pad: 16px; position: absolute; left: 50%; top: 520px; transform: translateX(-50%);
+    width: calc(var(--w) + var(--pad) * 2); padding: var(--pad); background: #05080d; border-radius: calc(var(--w) * .15);
+    box-shadow: 0 60px 120px -30px rgba(0,0,0,.7), 0 0 0 2px #1f2a37 inset, 0 0 0 6px rgba(16,185,129,.14); }
+  #screen { position: relative; width: var(--w); height: calc(var(--w) * 888 / 390); border-radius: calc(var(--w) * .125); overflow: hidden; background: #fff; display: flex; flex-direction: column; }
+  #status { position: relative; flex: none; height: calc(var(--w) * 44 / 390); display: flex; align-items: center; justify-content: space-between;
+    padding: 0 calc(var(--w) * .085); font-family: -apple-system, "Helvetica Neue", Inter, sans-serif; font-weight: 700; font-size: calc(var(--w) * .042); color: #111; background: var(--sb, #fff); }
+  #status.dark { color: #fff; }
+  #status svg { height: calc(var(--w) * .03); width: auto; margin-left: calc(var(--w) * .012); fill: currentColor; stroke: currentColor; }
+  #view { position: relative; flex: 1; overflow: hidden; }
+  #view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  #island { position: absolute; top: calc(var(--w) * .028); left: 50%; width: calc(var(--w) * .29); height: calc(var(--w) * .08); transform: translateX(-50%); border-radius: 30px; background: #000; z-index: 3; }
+  #tap { position: absolute; z-index: 4; width: 0; height: 0; }
+  #tap .finger { position: absolute; width: 74px; height: 74px; left: -37px; top: -37px; border-radius: 50%; background: radial-gradient(circle at 40% 38%, rgba(255,255,255,.95), rgba(226,232,240,.75) 60%, rgba(148,163,184,.55)); box-shadow: 0 8px 22px rgba(0,0,0,.35); border: 3px solid rgba(255,255,255,.9); }
+  #tap .ring { position: absolute; width: 74px; height: 74px; left: -37px; top: -37px; border-radius: 50%; border: 5px solid var(--em); }
+
+  #pill { position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); display: flex; align-items: center; gap: 16px;
+    background: var(--em); color: var(--navy); font-weight: 900; font-size: 36px; padding: 18px 22px 18px 40px; border-radius: 60px; white-space: nowrap; box-shadow: 0 14px 30px -10px rgba(16,185,129,.6); }
+  #pill .arrow { width: 44px; height: 44px; border-radius: 50%; background: var(--navy); display: grid; place-items: center; }
+
+  /* opening title and end card */
+  .card { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; text-align: center; z-index: 10; padding: 110px;
+    background: radial-gradient(ellipse 800px 700px at 50% 45%, rgba(16,185,129,.30), transparent 70%), rgba(11,22,38,.94); }
+  .card .mark { height: 120px; }
+  .card .kicker { margin-top: 70px; font-weight: 800; font-size: 30px; letter-spacing: 6px; text-transform: uppercase; color: var(--em2); }
+  .card .big { margin-top: 26px; font-weight: 900; font-size: 100px; line-height: 1.02; letter-spacing: -3px; }
+  .card .big em { font-style: normal; color: var(--em2); }
+  .card .sub { margin-top: 34px; font-weight: 600; font-size: 38px; line-height: 1.35; color: #b9cbc6; }
+  .card .cta { margin-top: 70px; background: var(--em); color: var(--navy); font-weight: 900; font-size: 50px; padding: 30px 60px; border-radius: 80px; box-shadow: 0 20px 40px -12px rgba(16,185,129,.6); }
+  .card .url { margin-top: 30px; font-weight: 800; font-size: 44px; color: #fff; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="grid"></div>
+  <svg id="logo" viewBox="0 0 97 44" height="88" width="194"><defs><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="97" height="44"><rect width="97" height="44" fill="#fff"/><text x="12" y="40" font-size="30" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700" fill="#000" stroke="#000" stroke-width="3.6" stroke-linejoin="round">C</text></mask></defs><text x="2" y="25" font-size="30" fill="#fff" mask="url(#cut)" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">A</text><text x="12" y="40" font-size="30" fill="#10B981" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">C</text><text x="22" y="15.5" font-size="14" fill="#fff" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">rea</text><text x="34.5" y="40" font-size="14" fill="#10B981" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">onnector</text></svg>
+  <div id="app"><i></i><span></span></div>
+  <div id="cap"><div class="eyebrow"></div><div class="headline"></div></div>
+  <div id="phone"><div id="screen"><div id="island"></div>
+    <div id="status"><span>9:41</span><span>
+      <svg viewBox="0 0 34 22"><rect x="0" y="14" width="6" height="8" rx="1.5"/><rect x="9" y="10" width="6" height="12" rx="1.5"/><rect x="18" y="5" width="6" height="17" rx="1.5"/><rect x="27" y="0" width="6" height="22" rx="1.5"/></svg>
+      <svg viewBox="0 0 30 22"><path d="M15 21 L10.5 16.5 A6.4 6.4 0 0 1 19.5 16.5 Z M5.8 11.8 A13 13 0 0 1 24.2 11.8 L21.4 14.6 A9 9 0 0 0 8.6 14.6 Z M1 7 A20 20 0 0 1 29 7 L26.2 9.8 A16 16 0 0 0 3.8 9.8 Z" stroke="none"/></svg>
+      <svg viewBox="0 0 48 22"><rect x="1" y="1" width="40" height="20" rx="6" fill="none" stroke-opacity=".45" stroke-width="2"/><rect x="4" y="4" width="34" height="14" rx="3.5" stroke="none"/><rect x="43" y="7" width="3.5" height="8" rx="1.5" fill-opacity=".45" stroke="none"/></svg>
+    </span></div>
+    <div id="view"><img id="a"><img id="b"><div id="tap"><div class="ring"></div><div class="finger"></div></div></div>
+  </div></div>
+  <div id="pill">area-connector.com <span class="arrow"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></div>
+  <div id="intro" class="card"><svg class="mark" viewBox="0 0 97 44" height="120" width="265"><use href="#logo"/></svg><div class="kicker"></div><div class="big"></div><div class="sub"></div></div>
+  <div id="end" class="card"><svg class="mark" viewBox="0 0 97 44" height="120" width="265"></svg><div class="big"></div><div class="sub"></div><div class="cta">Start your free trial</div><div class="url">area-connector.com</div></div>
+</div>
+<script>
+  const $ = (s) => document.querySelector(s);
+  // Both cards reuse the header wordmark.
+  for (const m of document.querySelectorAll('.card .mark')) m.innerHTML = $('#logo').innerHTML.replace(/id="cut"/, 'id="cut2"').replace(/url\(#cut\)/, 'url(#cut2)');
+  const ease = (p) => 1 - Math.pow(1 - Math.min(1, Math.max(0, p)), 3);
+  const load = (img, src) => new Promise((ok) => {
+    if (!src) { img.removeAttribute('src'); img.dataset.src = ''; return ok(); }
+    if (img.dataset.src === src) return ok();
+    img.dataset.src = src; img.onload = img.onerror = () => ok(); img.src = src;
+  });
+
+  // One video frame. f: { screen, from, mix, tap:{x,y,p}, caption:{eyebrow,step,text}, cp, app:{name,color}, statusBg, intro:{kicker,big,sub,p}, end:{big,sub,p} }
+  window.renderFrame = async (f) => {
+    await Promise.all([load($('#a'), f.from ? f.from : f.screen), load($('#b'), f.from ? f.screen : null)]);
+    $('#b').style.opacity = f.from ? f.mix : 0;
+    const c = f.caption || {};
+    $('#cap .eyebrow').innerHTML = c.step ? `<b>${c.step}</b>${c.eyebrow || ''}` : (c.eyebrow || '');
+    $('#cap .headline').innerHTML = c.text || '';
+    const e = ease(f.cp ?? 1);
+    $('#cap').style.opacity = e;
+    $('#cap').style.transform = `translateY(${(1 - e) * 30}px)`;
+    const app = f.app || {};
+    $('#app').style.display = app.name ? 'flex' : 'none';
+    $('#app span').textContent = app.name || '';
+    $('#app i').style.background = app.color || '#10b981';
+    const sb = f.statusBg || '#ffffff';
+    $('#status').style.setProperty('--sb', sb);
+    const rgb = parseInt(sb.slice(1), 16);
+    $('#status').classList.toggle('dark', ((rgb >> 16) * 0.299 + ((rgb >> 8) & 255) * 0.587 + (rgb & 255) * 0.114) < 140);
+    const t = $('#tap');
+    if (f.tap) {
+      const s = $('#view').offsetWidth / 390;
+      t.style.display = 'block';
+      t.style.left = `${f.tap.x * s}px`; t.style.top = `${f.tap.y * s}px`;
+      const p = f.tap.p;
+      t.querySelector('.finger').style.transform = `scale(${p < 0.45 ? 1.15 - p * 0.5 : 0.92 + (p - 0.45) * 0.2})`;
+      t.querySelector('.finger').style.opacity = p > 0.85 ? (1 - p) / 0.15 : 1;
+      t.querySelector('.ring').style.transform = `scale(${0.6 + p * 1.9})`;
+      t.querySelector('.ring').style.opacity = p < 0.3 ? 0 : 1 - (p - 0.3) / 0.7;
+    } else t.style.display = 'none';
+    const intro = $('#intro');
+    if (f.intro) {
+      intro.style.display = 'flex'; intro.style.opacity = f.intro.p;
+      intro.querySelector('.kicker').textContent = f.intro.kicker || '';
+      intro.querySelector('.big').innerHTML = f.intro.big || '';
+      intro.querySelector('.sub').textContent = f.intro.sub || '';
+    } else intro.style.display = 'none';
+    const end = $('#end');
+    if (f.end) {
+      end.style.display = 'flex'; end.style.opacity = ease(f.end.p);
+      end.querySelector('.big').innerHTML = f.end.big || '';
+      end.querySelector('.sub').textContent = f.end.sub || '';
+    } else end.style.display = 'none';
+    await document.fonts.ready;
+  };
+</script>
+</body>
+</html>

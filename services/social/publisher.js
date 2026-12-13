@@ -2,16 +2,21 @@
 // ported from Greener Books. Either platform works on its own.
 //
 // 5 to 8 posts a day (default 7; admin → Social posts, or
-// SOCIAL_POSTS_PER_DAY), Lagos time, mixing every kind of post:
+// SOCIAL_POSTS_PER_DAY), Lagos time, mixing pictures, Reels and the blog:
 //   07:30  feature   a feature on a real app screen (picture)
-//   10:00  tip       a practical security / management tip
-//   12:30  fun       question, this-or-that, relatable moment or finish-the-sentence
-//   14:30  steps     "how it works" journey, as a Reel
-//   17:00  sector    one solution (pricing on Thursdays)
-//   19:00  reel      another feature, as a Reel
-//   20:30  article   the newest blog article (another feature if there's none)
-//   21:30  extra     a second fun post or tip (only at 8 a day)
-// With fewer than 8 a day the lowest-priority slots are left out (see PLAN).
+//   10:00  tip       a practical security / management tip (Reel)
+//   12:30  fun       question, this-or-that, relatable moment or finish-the-sentence (picture)
+//   14:30  steps     "how it works": a journey Reel recorded on the real apps
+//                    (journeys.js, demo site), or the studio's steps Reel if
+//                    the demo site isn't set up
+//   17:00  sector    one solution, pricing on Thursdays (picture)
+//   19:00  reel      another feature, as a studio Reel
+// Every Reel has sound: voiceover, original music and app sounds (audio.js).
+//   20:30  article   a blog article not shared in the last 30 days (picture)
+//   21:30  extra     a second fun post or tip (picture, only at 8 a day)
+// With fewer than 8 a day the lowest-priority slots are left out (see PLAN);
+// the priorities keep at least two Reels and the blog in every day.
+// Pictures rotate theme and layout by day so they don't all look alike.
 // Never more than 8 posts go out in a Lagos day, manual ones included.
 //
 // Pictures and Reels are drawn by the landing ad studio from a spec
@@ -43,26 +48,31 @@ const TZ = 'Africa/Lagos';
 const API_URL = (process.env.PUBLIC_API_URL || 'https://areaconnectapi-production.up.railway.app').replace(/\/+$/, '');
 // Every slot a day can have; `pri` decides which stay when there are fewer
 // than 8 a day (1 = always).
+// `kind` is what goes out: picture, Reel or blog (shown in admin).
 const PLAN = [
-  { key: 'feature', time: '07:30', pri: 1 },
-  { key: 'tip',     time: '10:00', pri: 4 },
-  { key: 'fun',     time: '12:30', pri: 3 },
-  { key: 'steps',   time: '14:30', pri: 6 },
-  { key: 'sector',  time: '17:00', pri: 2 },
-  { key: 'reel',    time: '19:00', pri: 5 },
-  { key: 'article', time: '20:30', pri: 7 },
-  { key: 'extra',   time: '21:30', pri: 8 },
+  { key: 'feature', time: '07:30', pri: 1, kind: 'picture' },
+  { key: 'tip',     time: '10:00', pri: 7, kind: 'reel' },
+  { key: 'fun',     time: '12:30', pri: 5, kind: 'picture' },
+  { key: 'steps',   time: '14:30', pri: 4, kind: 'reel' },
+  { key: 'sector',  time: '17:00', pri: 6, kind: 'picture' },
+  { key: 'reel',    time: '19:00', pri: 2, kind: 'reel' },
+  { key: 'article', time: '20:30', pri: 3, kind: 'blog' },
+  { key: 'extra',   time: '21:30', pri: 8, kind: 'picture' },
 ];
 const MIN_PER_DAY = 5;
 const MAX_PER_DAY = 8;
 const clampPerDay = (n) => Math.min(MAX_PER_DAY, Math.max(MIN_PER_DAY, Math.round(Number(n)) || 7));
 let postsPerDay = clampPerDay(process.env.SOCIAL_POSTS_PER_DAY || 7);
 const SETTINGS_KEY = 'social.postsPerDay';
-const FORMATS = ['feature', 'steps', 'sector', 'pricing', 'tip', 'fun', 'article'];
+const FORMATS = ['feature', 'steps', 'journey', 'sector', 'pricing', 'tip', 'fun', 'article'];
 const PLATFORMS = ['facebook', 'instagram'];
 const THEMES = [{ key: 'light', label: 'Light' }, { key: 'dark', label: 'Dark' }, { key: 'bold', label: 'Bold colour' }];
 const LAYOUTS = [{ key: 'split', label: 'Text left, phone right' }, { key: 'center', label: 'Centred, phone below' }];
 const SIZES = [{ key: 'feed', label: 'Feed 4:5' }, { key: 'square', label: 'Square 1:1' }];
+const PICTURE_LOOKS = [
+  { theme: 'light', layout: 'split' }, { theme: 'dark', layout: 'split' }, { theme: 'bold', layout: 'center' },
+  { theme: 'dark', layout: 'center' }, { theme: 'light', layout: 'center' }, { theme: 'bold', layout: 'split' },
+];
 // Design fields the admin may override.
 const DESIGN_FIELDS = ['accent', 'bg', 'theme', 'layout', 'size', 'tag', 'eyebrow', 'head', 'sub', 'points', 'phone', 'cta', 'greeting', 'festive'];
 
@@ -76,6 +86,7 @@ const getPostsPerDay = () => postsPerDay;
 // The admin's choice, kept in AppConfig so every instance agrees.
 async function loadSettings() {
   const AppConfig = require('../../models/AppConfig');
+  await require('./journeys').demoStatus().catch(() => {}); // journey slot: is the demo site ready?
   const saved = (await AppConfig.findOne({ key: SETTINGS_KEY }).lean())?.value;
   if (saved) postsPerDay = clampPerDay(saved);
   return postsPerDay;
@@ -111,11 +122,18 @@ function planSlot(slotIdx, now = new Date()) {
   switch (slot.key) {
     case 'feature': return { format: 'feature', topic: feature(0), postAs: 'image' };
     case 'reel':    return { format: 'feature', topic: feature(1), postAs: 'video' };
-    case 'steps':   return { format: 'steps', topic: C.STEPS[d % C.STEPS.length].key, postAs: 'video' };
+    case 'steps': {
+      // A journey Reel on the real apps, rotating; the studio's steps Reel
+      // for the same journey when the demo site isn't set up.
+      const j = C.JOURNEYS[d % C.JOURNEYS.length];
+      const demo = require('./journeys').cachedDemoStatus();
+      if (demo.ready) return { format: 'journey', topic: j.key, postAs: 'video' };
+      return { format: 'steps', topic: j.steps, postAs: 'video', note: `Journey Reel skipped: ${demo.reason || 'demo site not ready'}` };
+    }
     case 'sector':
       if (wd === 4) return { format: 'pricing', topic: 'plans', postAs: 'image' };
       return { format: 'sector', topic: C.SECTORS[d % C.SECTORS.length].key, postAs: 'image' };
-    case 'tip':     return { format: 'tip', topic: C.TIP_CATEGORIES[d % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'image' };
+    case 'tip':     return { format: 'tip', topic: C.TIP_CATEGORIES[d % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'video' };
     case 'fun':     return { format: 'fun', topic: C.FUN_ORDER[d % C.FUN_ORDER.length], postAs: 'image' };
     case 'article': return { format: 'article', topic: 'latest', postAs: 'image', fallback: feature(2) };
     default:        // extra: the other of fun / tip, a different kind from earlier
@@ -183,10 +201,11 @@ async function recentHeadlines(format) {
   return rows.map((r) => r.idea.headline);
 }
 
-// Newest published article from the last 3 days not already shared.
+// Newest published article not shared in the last 30 days, so there's a
+// blog post every day (the blog has well over 30 articles).
 async function pickArticle() {
-  const shared = await SocialPost.distinct('article', { status: { $nin: ['failed', 'rejected'] }, article: { $ne: null } });
-  return Article.findOne({ status: 'published', publishedAt: { $lte: new Date(), $gte: new Date(Date.now() - 3 * 864e5) }, _id: { $nin: shared } })
+  const shared = await SocialPost.distinct('article', { status: { $nin: ['failed', 'rejected'] }, article: { $ne: null }, createdAt: { $gte: new Date(Date.now() - 30 * 864e5) } });
+  return Article.findOne({ status: 'published', publishedAt: { $lte: new Date() }, _id: { $nin: shared } })
     .sort({ publishedAt: -1 }).lean();
 }
 
@@ -244,6 +263,10 @@ async function composePost({ format, topic, now = new Date(), slotTime, idea, ar
   const s = seasonal(now, slotTime);
   const season = s ? { greeting: s.greeting, festive: Boolean(s.festive), ...(s.accent ? { accent: s.accent } : {}) } : {};
   const finish = (r) => ({ ...r, spec: { size: 'feed', theme: 'light', layout: 'split', ...r.spec, ...clean(design) } });
+  // Phone pictures change theme and layout by day and slot; a design's own
+  // layout and the admin's choices still win.
+  const salt = String(slotTime || '').split('').reduce((n, ch) => n + ch.charCodeAt(0), 0);
+  const look = PICTURE_LOOKS[(dayIndex(now) + salt) % PICTURE_LOOKS.length];
 
   if (format === 'feature' || format === 'steps' || format === 'sector') {
     const list = format === 'feature' ? C.FEATURES : format === 'steps' ? C.STEPS : C.SECTORS;
@@ -253,10 +276,20 @@ async function composePost({ format, topic, now = new Date(), slotTime, idea, ar
     return finish({
       format, topic: item.key, caption: itemCaption(item, s, cta),
       spec: {
-        kind: 'phone', numbered: format === 'steps', eyebrow: format === 'sector' ? item.eyebrow : undefined,
+        kind: 'phone', ...look, numbered: format === 'steps', eyebrow: format === 'sector' ? item.eyebrow : undefined,
         cta: format === 'sector' ? 'Book a free demo' : 'Start your free trial', ...(looks[item.key] || {}), ...season,
       },
     });
+  }
+
+  if (format === 'journey') {
+    // Recorded on the real apps (journeys.js); no studio design. spec only
+    // names the journey.
+    const item = C.journeyByKey(topic) || C.JOURNEYS[dayIndex(now) % C.JOURNEYS.length];
+    return {
+      format, topic: item.key, caption: itemCaption(item, s, 'Start your 14-day free trial'),
+      spec: { kind: 'journey', journey: item.key },
+    };
   }
 
   if (format === 'pricing') {
@@ -317,6 +350,7 @@ async function renderRow(row) {
   const fresh = await SocialPost.findByIdAndUpdate(row._id, { $set: { renderStatus: 'rendering', renderId }, $unset: { renderError: 1 } }, { new: true });
   if (!fresh) return null;
   if (fresh.format === 'upload') return finishUpload(fresh, renderId);
+  if (fresh.format === 'journey') return renderJourneyRow(fresh, renderId);
   let made = null;
   try {
     const image = await renderStill(fresh.spec);
@@ -345,6 +379,44 @@ async function renderRow(row) {
     if (made) { await media.deleteFile(made.videoId); await media.deleteFile(made.posterId); }
     return SocialPost.findOneAndUpdate({ _id: fresh._id, renderId }, { $set: { renderStatus: 'failed', renderError: err.message } }, { new: true })
       .then((r) => r || SocialPost.findById(fresh._id));
+  }
+}
+
+// Journey Reels: recorded on the real apps (journeys.js). If the demo site
+// isn't set up, the post becomes the studio's steps Reel for the same
+// journey and `note` says why (shown in admin).
+async function renderJourneyRow(row, renderId) {
+  const J = require('./journeys');
+  let made = null;
+  try {
+    const status = await J.demoStatus();
+    if (!status.ready) {
+      const item = C.journeyByKey(row.topic) || C.JOURNEYS[0];
+      console.warn(`[social] journey ${row.topic} → studio steps Reel: ${status.reason}`);
+      const r = await composePost({ format: 'steps', topic: item.steps, now: row.scheduledFor || new Date(), slotTime: row.slotTime });
+      const moved = await SocialPost.findOneAndUpdate({ _id: row._id, renderId }, {
+        $set: { ...fieldsFrom(r), postAs: 'video', note: `Journey Reel skipped: ${status.reason}`, captionEdited: false },
+      }, { new: true });
+      return moved ? renderRow(moved) : SocialPost.findById(row._id);
+    }
+    const { video, poster, seconds, sound } = await J.renderJourney(row.topic);
+    made = {
+      videoId: await media.saveFile(video, `journey-${row._id}.mp4`, 'video/mp4'),
+      posterId: await media.saveFile(poster, `journey-${row._id}.jpg`, 'image/jpeg'),
+    };
+    const done = await SocialPost.findOneAndUpdate({ _id: row._id, renderId }, {
+      $set: { image: poster, postAs: 'video', media: { ...made, seconds, size: video.length }, renderStatus: 'done', renderedAt: new Date(), note: sound?.voiced ? '' : 'No voiceover this time (TTS unavailable): music and app sounds only' },
+    }, { new: true });
+    if (!done) { await media.deleteFile(made.videoId); await media.deleteFile(made.posterId); return SocialPost.findById(row._id); }
+    if (row.media?.videoId && String(row.media.videoId) !== String(made.videoId)) {
+      await media.deleteFile(row.media.videoId); await media.deleteFile(row.media.posterId);
+    }
+    return done;
+  } catch (err) {
+    console.error(`[social] journey ${row._id} failed: ${err.message}`);
+    if (made) { await media.deleteFile(made.videoId); await media.deleteFile(made.posterId); }
+    return SocialPost.findOneAndUpdate({ _id: row._id, renderId }, { $set: { renderStatus: 'failed', renderError: err.message } }, { new: true })
+      .then((r) => r || SocialPost.findById(row._id));
   }
 }
 
@@ -377,7 +449,7 @@ const renderLater = (row) => { renderRow(row).catch((err) => console.error('[soc
 
 const fieldsFrom = (r) => ({
   format: r.format, topic: r.topic, caption: r.caption, spec: r.spec, idea: r.idea || null, article: r.article || null,
-  renderStatus: 'pending', renderError: undefined,
+  renderStatus: 'pending', renderError: undefined, note: undefined,
 });
 
 // ── Upcoming slots / drafts ─────────────────────────────────────────
@@ -401,7 +473,7 @@ async function prepareSlot(slot, { wait = false } = {}) {
   const r = await composePost({ format: slot.format, topic: slot.topic, fallback: slot.fallback, now: slot.scheduledFor, slotTime: slot.slotTime });
   let row;
   try {
-    row = await SocialPost.create({ slotKey: slot.slotKey, status: 'draft', scheduledFor: slot.scheduledFor, slotTime: slot.slotTime, postAs: slot.postAs, ...fieldsFrom(r) });
+    row = await SocialPost.create({ slotKey: slot.slotKey, status: 'draft', scheduledFor: slot.scheduledFor, slotTime: slot.slotTime, postAs: slot.postAs, ...fieldsFrom(r), ...(slot.note ? { note: slot.note } : {}) });
   } catch (err) {
     if (err.code === 11000) return null; // prepared meanwhile
     throw err;
@@ -584,7 +656,7 @@ async function runDailySlot(slotIdx, slotTime, now = new Date()) {
   const plan = planSlot(slotIdx, now);
   let row;
   try {
-    row = await SocialPost.create({ slotKey, status: 'posting', format: plan.format, topic: plan.topic, postAs: plan.postAs, slotTime, scheduledFor: lagosInstant(ymd, slotTime) });
+    row = await SocialPost.create({ slotKey, status: 'posting', format: plan.format, topic: plan.topic, postAs: plan.postAs, slotTime, scheduledFor: lagosInstant(ymd, slotTime), ...(plan.note ? { note: plan.note } : {}) });
   } catch (err) {
     if (err.code === 11000) return { skipped: `already handled ${slotKey}` };
     throw err;

@@ -672,18 +672,22 @@ exports.getSubscriptionStats = async (req, res) => {
       ],
     };
 
+    // The demo site (utils/demoSite) is left out unless ?includeDemo=1.
+    const { notDemo, includeDemo } = require('../utils/demoSite');
+    const nd = includeDemo(req) ? {} : await notDemo('estateId');
+
     const [
       total, active, trial, expired, cancelled, suspended,
       activeComp,
       cancelled30d,
     ] = await Promise.all([
-      Subscription.countDocuments(),
-      Subscription.countDocuments({ status: 'active' }),
+      Subscription.countDocuments(nd),
+      Subscription.countDocuments({ status: 'active', ...nd }),
       Subscription.countDocuments({ status: 'trial' }),
       Subscription.countDocuments({ status: 'expired' }),
       Subscription.countDocuments({ status: 'cancelled' }),
       Subscription.countDocuments({ status: 'suspended' }),
-      Subscription.countDocuments({ status: 'active', ...compLiveMatch }),
+      Subscription.countDocuments({ status: 'active', ...compLiveMatch, ...nd }),
       Subscription.countDocuments({
         status: { $in: ['cancelled', 'expired'] },
         updatedAt: { $gte: last30d },
@@ -724,7 +728,7 @@ exports.getSubscriptionStats = async (req, res) => {
       // COMP MRR — active with live comp, use the comp plan's price (what we
       // would have billed had they not been gifted — "foregone MRR").
       Subscription.aggregate([
-        { $match: { status: 'active', ...compLiveMatch } },
+        { $match: { status: 'active', ...compLiveMatch, ...nd } },
         { $lookup: { from: 'plans', localField: 'comp.planId', foreignField: '_id', as: 'plan' } },
         { $unwind: '$plan' },
         { $group: { _id: null, mrr: { $sum: monthlyFromPlan } } },

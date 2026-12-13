@@ -102,6 +102,7 @@ router.get('/options', async (req, res) => {
     studioUrl: STUDIO_URL,
     defaultPlatforms: P.platformsFor({}),
     slots: P.dailySlots(),
+    plan: P.activePlan().map(({ time, kind }) => ({ time, kind })),
     postsPerDay: P.getPostsPerDay(),
     minPerDay: P.MIN_PER_DAY,
     maxPerDay: P.MAX_PER_DAY,
@@ -124,7 +125,7 @@ router.patch('/settings', async (req, res) => {
     if (!(n >= P.MIN_PER_DAY && n <= P.MAX_PER_DAY)) return res.status(400).json({ message: `Choose between ${P.MIN_PER_DAY} and ${P.MAX_PER_DAY} posts a day` });
     const postsPerDay = await P.setPostsPerDay(n);
     P.prepareUpcoming().catch((err) => console.error('[social] prepare after settings', err.message));
-    res.json({ postsPerDay, slots: P.dailySlots() });
+    res.json({ postsPerDay, slots: P.dailySlots(), plan: P.activePlan().map(({ time, kind }) => ({ time, kind })) });
   } catch (err) {
     fail(res, err);
   }

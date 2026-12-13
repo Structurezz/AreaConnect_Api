@@ -78,9 +78,12 @@ exports.createEstate = async (req, res) => {
   }
 };
 
+// The demo site (utils/demoSite) is left out unless ?includeDemo=1.
+const estateFilter = (req) => (require('../utils/demoSite').includeDemo(req) ? {} : { isDemo: { $ne: true } });
+
 exports.getAllEstates = async (req, res) => {
   try {
-    const estates = await Estate.find()
+    const estates = await Estate.find(estateFilter(req))
       // Phone is used by the Estates list card for the manager call link.
       .populate('managerId', 'name email phone')
       .sort({ createdAt: -1 });
@@ -105,7 +108,7 @@ exports.getEstatesOverview = async (req, res) => {
     const weekAgo    = new Date(now.getTime() - 7 * 86400000);
 
     const [estates, subs, residentCounts, unitCounts, visitorsToday, visitorsWeek, openAlerts] = await Promise.all([
-      Estate.find()
+      Estate.find(estateFilter(req))
         .populate('managerId', 'name email phone profilePhoto lastSeen')
         .sort({ createdAt: -1 })
         .lean(),
@@ -405,6 +408,10 @@ exports.getPlatformStats = async (req, res) => {
     const weekAgo    = new Date(Date.now() - 7  * 86400000);
     const thirtyAgo  = new Date(Date.now() - 30 * 86400000);
     const Payment    = require('../models/Payment');
+    // Demo site left out unless ?includeDemo=1 (utils/demoSite).
+    const { notDemo, includeDemo } = require('../utils/demoSite');
+    const nd = includeDemo(req) ? {} : await notDemo('estateId');
+    const ndE = includeDemo(req) ? {} : { isDemo: { $ne: true } };
 
     const [
       totalEstates, activeEstates,
@@ -415,28 +422,28 @@ exports.getPlatformStats = async (req, res) => {
       dau, wau, mau,
       paymentVolumeAllTime, paymentVolume30d,
     ] = await Promise.all([
-      Estate.countDocuments(),
-      Estate.countDocuments({ isActive: true }),
-      User.countDocuments({ role: 'estate_manager' }),
-      User.countDocuments({ role: 'resident', isActive: true }),
-      User.countDocuments({ role: 'security', isActive: true }),
-      Visitor.countDocuments(),
-      Visitor.countDocuments({ createdAt: { $gte: today } }),
-      Visitor.countDocuments({ createdAt: { $gte: weekAgo } }),
-      Unit.countDocuments(),
-      Unit.countDocuments({ status: 'occupied' }),
-      Alert.countDocuments({ status: 'open' }),
+      Estate.countDocuments(ndE),
+      Estate.countDocuments({ isActive: true, ...ndE }),
+      User.countDocuments({ role: 'estate_manager', ...nd }),
+      User.countDocuments({ role: 'resident', isActive: true, ...nd }),
+      User.countDocuments({ role: 'security', isActive: true, ...nd }),
+      Visitor.countDocuments(nd),
+      Visitor.countDocuments({ createdAt: { $gte: today }, ...nd }),
+      Visitor.countDocuments({ createdAt: { $gte: weekAgo }, ...nd }),
+      Unit.countDocuments(nd),
+      Unit.countDocuments({ status: 'occupied', ...nd }),
+      Alert.countDocuments({ status: 'open', ...nd }),
       // DAU/WAU/MAU based on lastSeen
-      User.countDocuments({ lastSeen: { $gte: today    } }),
-      User.countDocuments({ lastSeen: { $gte: weekAgo  } }),
-      User.countDocuments({ lastSeen: { $gte: thirtyAgo } }),
+      User.countDocuments({ lastSeen: { $gte: today    }, ...nd }),
+      User.countDocuments({ lastSeen: { $gte: weekAgo  }, ...nd }),
+      User.countDocuments({ lastSeen: { $gte: thirtyAgo }, ...nd }),
       // Payment volume (service-charge collection)
       Payment.aggregate([
-        { $match: { status: 'paid' } },
+        { $match: { status: 'paid', ...nd } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]).catch(() => []),
       Payment.aggregate([
-        { $match: { status: 'paid', paidAt: { $gte: thirtyAgo } } },
+        { $match: { status: 'paid', paidAt: { $gte: thirtyAgo }, ...nd } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]).catch(() => []),
     ]);
@@ -447,7 +454,7 @@ exports.getPlatformStats = async (req, res) => {
     sixMonthsAgo.setHours(0, 0, 0, 0);
 
     const estateGrowth = await Estate.aggregate([
-      { $match: { createdAt: { $gte: sixMonthsAgo } } },
+      { $match: { createdAt: { $gte: sixMonthsAgo }, ...ndE } },
       { $group: {
         _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } },
         count: { $sum: 1 },

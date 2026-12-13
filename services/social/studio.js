@@ -185,30 +185,54 @@ function renderStill(spec, { at = 2600 } = {}) {
   });
 }
 
-// A Reel: `seconds` of the post animating, encoded to H.264. Returns
-// { video, poster } buffers (poster = a JPEG frame from the middle).
-function renderVideo(spec, { seconds = 10 } = {}) {
+// A Reel: the post animating, encoded to H.264 with a soundtrack: a short
+// voiceover read from the post (audio.studioScript), an original backing
+// track and a soft pop as the post appears. The Reel runs at least
+// `seconds`, longer if the voiceover needs it (max 60). If the soundtrack
+// can't be made it falls back to silence rather than failing. Returns
+// { video, poster, seconds, sound } (poster = a JPEG frame from the middle).
+function renderVideo(spec, { seconds = 10, sound = true } = {}) {
   return serial(async () => {
     const ffmpeg = ffmpegPath();
     if (!ffmpeg) throw new Error('ffmpeg is not installed on this server (the Dockerfile installs it)');
+    const audio = require('./audio');
     const dir = await mkdtemp(join(tmpdir(), 'social-reel-'));
+    // Voice lines first: they decide how long the Reel runs.
+    const voice = [];
+    let t = 0.7;
+    if (sound) {
+      for (const v of await audio.speakAll(audio.studioScript(spec)).catch(() => [])) {
+        if (!v) continue;
+        voice.push({ at: t, file: v.file });
+        t += v.seconds + 0.45;
+      }
+    }
+    const total = Math.min(60, Math.max(3, seconds, voice.length ? t + 1.3 : 0));
     const { page, step } = await openPost(spec);
     try {
-      const frames = Math.round(Math.min(60, Math.max(3, seconds)) * FPS);
+      const frames = Math.round(total * FPS);
       for (let i = 0; i < frames; i++) {
         await step(1000 / FPS);
         await page.screenshot({ path: join(dir, `f${String(i).padStart(5, '0')}.jpg`), type: 'jpeg', quality: 90, optimizeForSpeed: true });
       }
       await page.close().catch(() => {});
+      let mix = null;
+      if (sound) {
+        mix = await audio.mixSoundtrack({
+          ffmpeg, seconds: frames / FPS, voice, sfx: [{ at: 0.35, name: 'message', gain: 0.7 }],
+          seed: require('crypto').randomInt(1, 2 ** 31), dir, out: join(dir, 'mix.wav'),
+        }).catch((err) => { console.warn(`[studio] soundtrack failed (${err.message}); silent Reel`); return null; });
+      }
       const out = join(dir, 'reel.mp4');
       await ffmpegRun(ffmpeg, [
         '-y', '-loglevel', 'error', '-framerate', String(FPS), '-i', join(dir, 'f%05d.jpg'),
-        // Silent audio: Instagram rejects some video-only Reels.
-        '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000', '-shortest',
+        // Without a soundtrack, silence: Instagram rejects some video-only Reels.
+        ...(mix ? ['-i', mix.file] : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000']),
+        '-map', '0:v:0', '-map', '1:a:0', '-shortest',
         ...REEL_ENCODE, out,
       ]);
       const poster = await readFile(join(dir, `f${String(Math.min(frames - 1, 3 * FPS)).padStart(5, '0')}.jpg`));
-      return { video: await readFile(out), poster, seconds: frames / FPS };
+      return { video: await readFile(out), poster, seconds: frames / FPS, sound: mix ? { voiced: mix.voiced } : null };
     } finally {
       await page.close().catch(() => {});
       await rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -216,6 +240,10 @@ function renderVideo(spec, { seconds = 10 } = {}) {
     }
   });
 }
+
+// Run `fn(browser)` in the render queue (one job at a time, with the
+// Chrome-crash retry). Used by the journey recorder.
+const withBrowser = (fn) => serial(async () => fn(await browser()));
 
 // An uploaded video, re-encoded to the Reel spec: fits within 1080×1920
 // (keeps its shape), max 3 minutes, silent audio added if it has none.
@@ -276,4 +304,4 @@ function prepareImage(input) {
   });
 }
 
-module.exports = { prepareImage, transcodeForReels, renderStill, renderVideo, rendererStatus, studioUrl, encodeSpec, STUDIO_URL, SIZES };
+module.exports = { prepareImage, transcodeForReels, renderStill, renderVideo, withBrowser, rendererStatus, studioUrl, encodeSpec, ffmpegPath, ffmpegRun, REEL_ENCODE, FPS, STUDIO_URL, SIZES };

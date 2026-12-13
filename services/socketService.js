@@ -475,6 +475,8 @@ const initSocket = (server) => {
 const emitPlatform = (kind, estateId, data = {}) => {
   try {
     if (!io) return;
+    // The demo site (social Reel recordings) stays off the Operations feed.
+    if (estateId && require('../utils/demoSite').isDemoEstateSync(estateId)) return;
     io.to('platform:admins').emit('platform:event', { kind, estateId: estateId ? String(estateId) : null, at: new Date().toISOString(), ...data });
   } catch { /* ignore */ }
 };
