@@ -185,9 +185,10 @@ function renderStill(spec, { at = 2600 } = {}) {
   });
 }
 
-// A Reel: the post animating, encoded to H.264 with a soundtrack: a short
-// voiceover read from the post (audio.studioScript), an original backing
-// track and a soft pop as the post appears. The Reel runs at least
+// A Reel: the post filmed like an edited video (director.js: hook words,
+// camera moves, point cards, subtitles, end card), encoded to H.264 with a
+// soundtrack: a voiceover read from the post (audio.studioPlan), an original
+// backing track, whooshes on the cuts and clicks on the cards. The Reel runs at least
 // `seconds`, longer if the voiceover needs it (max 60). If the soundtrack
 // can't be made it falls back to silence rather than failing. Returns
 // { video, poster, seconds, sound } (poster = a JPEG frame from the middle).
@@ -197,29 +198,52 @@ function renderVideo(spec, { seconds = 10, sound = true } = {}) {
     if (!ffmpeg) throw new Error('ffmpeg is not installed on this server (the Dockerfile installs it)');
     const audio = require('./audio');
     const dir = await mkdtemp(join(tmpdir(), 'social-reel-'));
-    // Voice lines first: they decide how long the Reel runs.
+    // Voice lines first: they decide how long the Reel runs and where its
+    // scenes cut (director.js). Without TTS the timings are estimated.
+    const { planReel, estimateSeconds, DIRECTOR } = require('./director');
+    const lines = audio.studioPlan(spec);
+    const spoken = sound ? await audio.speakAll(lines.map((l) => l.text)).catch(() => []) : [];
     const voice = [];
-    let t = 0.7;
-    if (sound) {
-      for (const v of await audio.speakAll(audio.studioScript(spec)).catch(() => [])) {
-        if (!v) continue;
-        voice.push({ at: t, file: v.file });
-        t += v.seconds + 0.45;
-      }
-    }
-    const total = Math.min(60, Math.max(3, seconds, voice.length ? t + 1.3 : 0));
-    const { page, step } = await openPost(spec);
+    let t = 0.4; // the first word lands almost at once
+    lines.forEach((l, i) => {
+      const v = spoken[i];
+      const secs = v?.seconds || estimateSeconds(l.text);
+      voice.push({ ...l, at: t, seconds: secs, file: v?.file });
+      t += secs + 0.45;
+    });
+    const plan = planReel(spec, voice);
+    const total = Math.min(60, Math.max(3, plan ? plan.total : seconds));
+    const { page, w, h } = await openPost(spec);
     try {
+      if (plan) {
+        await page.addScriptTag({ content: DIRECTOR });
+        await page.evaluate((p) => window.__director.setup(p), { ...plan, accent: spec.accent });
+      }
       const frames = Math.round(total * FPS);
+      // The director's camera is the screenshot clip. Close-ups switch to a
+      // denser pixel ratio so they stay sharp (only then: drawing every frame
+      // that dense is ~3× slower); frames are scaled to 1080×1920 on encode.
+      let dpr = SCALE;
       for (let i = 0; i < frames; i++) {
-        await step(1000 / FPS);
-        await page.screenshot({ path: join(dir, `f${String(i).padStart(5, '0')}.jpg`), type: 'jpeg', quality: 90, optimizeForSpeed: true });
+        const cam = await page.evaluate((ms, at, directed) => {
+          window.__clock.tick(ms);
+          const c = directed ? window.__director.frame(at) : null;
+          return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(c))));
+        }, 1000 / FPS, i / FPS, Boolean(plan));
+        const want = cam && cam.scale > 1.3 ? Math.min(2.6, SCALE * cam.scale) : SCALE;
+        if (Math.abs(want - dpr) > 0.35 || (want === SCALE && dpr !== SCALE)) {
+          dpr = want;
+          await page.setViewport({ width: w, height: h, deviceScaleFactor: dpr });
+          await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        }
+        const clip = cam && cam.scale > 1.001 ? { x: cam.x, y: cam.y, width: cam.width, height: cam.height, scale: 1 } : undefined;
+        await page.screenshot({ path: join(dir, `f${String(i).padStart(5, '0')}.jpg`), type: 'jpeg', quality: 90, optimizeForSpeed: true, captureBeyondViewport: false, ...(clip ? { clip } : {}) });
       }
       await page.close().catch(() => {});
       let mix = null;
       if (sound) {
         mix = await audio.mixSoundtrack({
-          ffmpeg, seconds: frames / FPS, voice, sfx: [{ at: 0.35, name: 'message', gain: 0.7 }],
+          ffmpeg, seconds: frames / FPS, voice: voice.filter((v) => v.file), sfx: plan ? plan.sfx : [{ at: 0.35, name: 'message', gain: 0.7 }],
           seed: require('crypto').randomInt(1, 2 ** 31), dir, out: join(dir, 'mix.wav'),
         }).catch((err) => { console.warn(`[studio] soundtrack failed (${err.message}); silent Reel`); return null; });
       }
@@ -229,9 +253,14 @@ function renderVideo(spec, { seconds = 10, sound = true } = {}) {
         // Without a soundtrack, silence: Instagram rejects some video-only Reels.
         ...(mix ? ['-i', mix.file] : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000']),
         '-map', '0:v:0', '-map', '1:a:0', '-shortest',
+        // Frames differ in size (close-ups are clipped): all to 1080×1920.
+        '-vf', `scale=${w * SCALE}:${h * SCALE}:flags=lanczos,setsar=1`,
         ...REEL_ENCODE, out,
       ]);
-      const poster = await readFile(join(dir, `f${String(Math.min(frames - 1, 3 * FPS)).padStart(5, '0')}.jpg`));
+      // Cover: the hook with every word in, else a frame a third of the way in.
+      const hook = plan?.scenes.find((x) => x.big);
+      const coverAt = hook ? hook.end - 0.4 : total / 3;
+      const poster = await readFile(join(dir, `f${String(Math.min(frames - 1, Math.max(0, Math.round(coverAt * FPS)))).padStart(5, '0')}.jpg`));
       return { video: await readFile(out), poster, seconds: frames / FPS, sound: mix ? { voiced: mix.voiced } : null };
     } finally {
       await page.close().catch(() => {});

@@ -32,6 +32,7 @@ const SFX = {
   message: ['message.wav', 0.35],
   alert: ['alert.wav', 0.3],
   siren: ['siren.mp3', 0.45],
+  whoosh: ['whoosh.wav', 0.3],
 };
 
 // ── WAV ─────────────────────────────────────────────────────────────
@@ -314,34 +315,37 @@ const clean = (s) => String(s || '').replace(/[“”"]/g, '').replace(/\s+/g, '
 const sentence = (s) => { const t = clean(s); return t && !/[.!?]$/.test(t) ? `${t}.` : t; };
 
 // 2–4 short lines from what the post shows: headline, a couple of points,
-// and the call to action.
-function studioScript(spec = {}) {
+// and the call to action. Each line has a role, which picks its scene in
+// the Reel (director.js): greet / hook (big words), points (phone close-up
+// with a card per point), talk (subtitles) and cta (end card).
+function studioPlan(spec = {}) {
   const lines = [];
-  if (spec.greeting) lines.push(`${clean(spec.greeting)} from Area Connector!`);
+  if (spec.greeting) lines.push({ role: 'greet', text: `${clean(spec.greeting)} from Area Connector!` });
   if (spec.kind === 'fun' && spec.fun?.question) {
-    lines.push(sentence(spec.fun.question));
-    if (spec.fun.options?.length === 2) lines.push(`${clean(spec.fun.options[0])}, or ${clean(spec.fun.options[1])}? Tell us in the comments.`);
-    else lines.push('Tell us in the comments.');
+    lines.push({ role: 'hook', text: sentence(spec.fun.question) });
+    if (spec.fun.options?.length === 2) lines.push({ role: 'cta', text: `${clean(spec.fun.options[0])}, or ${clean(spec.fun.options[1])}? Tell us in the comments.` });
+    else lines.push({ role: 'cta', text: 'Tell us in the comments.' });
     return lines.slice(0, 4);
   }
   if (spec.kind === 'article' && spec.article?.title) {
-    lines.push(`New on the Area Connector blog: ${sentence(spec.article.title)}`);
-    lines.push('Read the full guide at area-connector.com.');
+    lines.push({ role: 'talk', text: `New on the Area Connector blog: ${sentence(spec.article.title)}` });
+    lines.push({ role: 'cta', text: 'Read the full guide at area-connector.com.' });
     return lines.slice(0, 4);
   }
   if (spec.kind === 'pricing' && spec.pricing?.plans?.length) {
-    lines.push('One app for your whole site, with simple monthly pricing in naira.');
-    lines.push(`Plans start from ${spec.pricing.plans[0].monthly.toLocaleString('en-NG')} naira a month.`);
-    lines.push('Try it free for fourteen days at area-connector.com.');
+    lines.push({ role: 'hook', text: 'One app for your whole site, with simple monthly pricing in naira.' });
+    lines.push({ role: 'talk', text: `Plans start from ${spec.pricing.plans[0].monthly.toLocaleString('en-NG')} naira a month.` });
+    lines.push({ role: 'cta', text: 'Try it free for fourteen days at area-connector.com.' });
     return lines.slice(0, 4);
   }
   const head = (spec.head || []).map(clean).filter(Boolean).join(' ');
-  if (head) lines.push(sentence(head));
+  if (head) lines.push({ role: 'hook', text: sentence(head) });
   const pts = (spec.points || []).map(clean).filter(Boolean);
-  if (pts.length >= 2) lines.push(`${pts[0]}. ${pts[1]}${pts[2] ? `. And ${pts[2].charAt(0).toLowerCase()}${pts[2].slice(1)}` : ''}.`.replace(/\.\./g, '.'));
-  else if (spec.sub) lines.push(sentence(spec.sub));
-  lines.push(/demo/i.test(spec.cta || '') ? 'Book a free demo at area-connector.com.' : 'Start your free trial at area-connector.com.');
+  if (pts.length >= 2) lines.push({ role: 'points', text: `${pts[0]}. ${pts[1]}${pts[2] ? `. And ${pts[2].charAt(0).toLowerCase()}${pts[2].slice(1)}` : ''}.`.replace(/\.\./g, '.') });
+  else if (spec.sub) lines.push({ role: 'talk', text: sentence(spec.sub) });
+  lines.push({ role: 'cta', text: /demo/i.test(spec.cta || '') ? 'Book a free demo at area-connector.com.' : 'Start your free trial at area-connector.com.' });
   return lines.slice(0, 4);
 }
+const studioScript = (spec) => studioPlan(spec).map((l) => l.text);
 
-module.exports = { speak, speakAll, speakable, synthMusic, mixSoundtrack, studioScript, SFX, SR, TTS_MODEL, TTS_VOICE };
+module.exports = { speak, speakAll, speakable, synthMusic, mixSoundtrack, studioScript, studioPlan, SFX, SR, TTS_MODEL, TTS_VOICE };
