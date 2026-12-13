@@ -132,7 +132,10 @@ function planSlot(slotIdx, now = new Date()) {
     }
     case 'sector':
       if (wd === 4) return { format: 'pricing', topic: 'plans', postAs: 'image' };
-      return { format: 'sector', topic: C.SECTORS[d % C.SECTORS.length].key, postAs: 'image' };
+      // Estates every other day (the plan: win Lagos estates first); the
+      // other solutions take turns on the days between.
+      if (d % 2 === 0) return { format: 'sector', topic: 'estate', postAs: 'image' };
+      { const others = C.SECTORS.filter((s) => s.key !== 'estate'); return { format: 'sector', topic: others[Math.floor(d / 2) % others.length].key, postAs: 'image' }; }
     case 'tip':     return { format: 'tip', topic: C.TIP_CATEGORIES[d % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'video' };
     case 'fun':     return { format: 'fun', topic: C.FUN_ORDER[d % C.FUN_ORDER.length], postAs: 'image' };
     case 'article': return { format: 'article', topic: 'latest', postAs: 'image', fallback: feature(2) };

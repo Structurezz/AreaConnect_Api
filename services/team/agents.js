@@ -1,0 +1,433 @@
+// The AI team: five agents, each with jobs that do real work on the
+// platform. The runner (runner.js) runs scheduled jobs on time, Lagos time,
+// around the clock, plus anything the standup, another agent or the admin
+// asks for.
+//
+// A job: { key, title, at?: ['HH:MM'], every?: minutes, assignable?, run(ctx, input), approve?(ctx, task) }
+// run returns { summary, result?, approval? }. With `approval`, the task
+// waits in admin → AI team for a yes (unless the agent is on autopilot),
+// then approve() does it. Only emails to people outside the company wait.
+//
+// ctx: { log(kind, text, data), metrics(), handoff(agent, job, title, input), settings, now }
+
+const Prospect = require('../../models/Prospect');
+const Article = require('../../models/Article');
+const SocialPost = require('../../models/SocialPost');
+const DemoBooking = require('../../models/DemoBooking');
+const Estate = require('../../models/Estate');
+const AgentTask = require('../../models/AgentTask');
+const AppConfig = require('../../models/AppConfig');
+const { think, isAiConfigured, COMPANY } = require('./brain');
+const M = require('./metrics');
+
+const DAY = 864e5;
+const SITE = 'https://area-connector.com';
+const esc = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// Gemini sometimes signs off itself; the signature is added for us.
+const unsign = (t = '') => String(t).replace(/\n+\s*(best|kind regards|regards|warm regards|warmly|cheers|thanks|thank you|sincerely)[^\n]*(\n[^\n]*){0,3}$/i, '').replace(/[\s,]*(best,?\s*)?michael orizu[^\n]*$/i, '').trim();
+const getCfg = async (key, def) => (await AppConfig.findOne({ key }).lean())?.value ?? def;
+const setCfg = (key, value) => AppConfig.updateOne({ key }, { $set: { value } }, { upsert: true });
+
+// A plain, personal email from Michael (replies go to him).
+async function sendPersonal({ to, subject, text }) {
+  const { sendEmail, FROM } = require('../emailService');
+  if (!process.env.RESEND_API_KEY) throw new Error('RESEND_API_KEY not set');
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#0f172a;max-width:560px">${
+    esc(text).split(/\n{2,}/).map((p) => `<p style="margin:0 0 14px">${p.replace(/\n/g, '<br>')}</p>`).join('')
+  }<p style="margin:18px 0 0;color:#475569">Michael Orizu<br>Founder, AreaConnector<br><a href="${SITE}" style="color:#059669">area-connector.com</a></p></div>`;
+  const res = await sendEmail({ from: FROM(), to, subject, html, text: `${text}\n\nMichael Orizu\nFounder, AreaConnector\n${SITE}`, replyTo: 'michael@area-connector.com' });
+  if (res?.error) throw new Error(res.error.message || 'Email failed');
+  return res;
+}
+
+// ════════════════════════════════════════════════════════════════════
+// Ada: social media manager
+// ════════════════════════════════════════════════════════════════════
+const ada = {
+  key: 'ada', name: 'Ada', role: 'Social media manager', color: '#ec4899',
+  mission: 'Keeps Instagram posting every day, a mix of Reels, pictures and blog posts, and fixes anything that breaks.',
+  jobs: [
+    {
+      key: 'social-watch', title: 'Check the social schedule', every: 30,
+      async run(ctx) {
+        const P = require('../social/publisher');
+        const soon = new Date(+ctx.now + 30 * 36e5);
+        const broken = await SocialPost.find({ status: 'draft', renderStatus: 'failed', scheduledFor: { $lte: soon } }).sort({ scheduledFor: 1 }).limit(4);
+        for (const row of broken) {
+          ctx.log('note', `Redrawing a ${row.postAs === 'video' ? 'Reel' : 'picture'} that failed to draw (${row.format}, ${row.slotTime || 'one-off'})`);
+          await P.renderRow(row).catch(() => {});
+        }
+        const failed = await SocialPost.find({ status: 'failed', updatedAt: { $gte: new Date(+ctx.now - 2 * 36e5) } }).select('slotKey error format').lean();
+        for (const f of failed) ctx.log('alert', `A post didn't go out (${f.format}, ${f.slotKey.replace('social:', '')}): ${String(f.error || '').slice(0, 140)}`);
+        const upcoming = await SocialPost.countDocuments({ status: 'draft', scheduledFor: { $gte: ctx.now, $lte: soon } });
+        return { summary: `Schedule checked: ${upcoming} posts ready for the next 30 h${broken.length ? `, ${broken.length} redrawn` : ''}${failed.length ? `, ${failed.length} failed` : ''}` };
+      },
+    },
+    {
+      key: 'social-mix', title: 'Make sure every day mixes Reels, pictures and the blog', at: ['06:30', '18:30'],
+      async run(ctx) {
+        const P = require('../social/publisher');
+        const days = {};
+        for (const r of await SocialPost.find({ status: 'draft', scheduledFor: { $gte: ctx.now, $lte: new Date(+ctx.now + 2 * DAY) } }).sort({ scheduledFor: 1 })) {
+          const d = r.slotKey.slice(7, 17);
+          (days[d] = days[d] || []).push(r);
+        }
+        let switched = 0;
+        for (const [d, rows] of Object.entries(days)) {
+          const reels = rows.filter((r) => r.postAs === 'video').length;
+          if (reels >= 2) continue;
+          // Turn untouched feature / sector pictures into Reels until there are two.
+          for (const r of rows.filter((x) => x.postAs !== 'video' && ['feature', 'sector'].includes(x.format) && !x.editedBy && !x.captionEdited)) {
+            if (rows.filter((x) => x.postAs === 'video').length >= 2) break;
+            await P.redrawPost(r, { postAs: 'video' });
+            await r.save();
+            P.renderLater(r);
+            switched++;
+            ctx.log('note', `${d}: only ${reels} Reel${reels === 1 ? '' : 's'} planned, so the ${r.slotTime} ${r.format} post is now a Reel`);
+          }
+        }
+        return { summary: switched ? `Switched ${switched} pictures to Reels so every day has at least two` : `Next two days are well mixed (${Object.keys(days).length} days checked)` };
+      },
+    },
+    {
+      key: 'social-post', title: 'Make an extra social post', assignable: true,
+      inputs: 'format (feature|sector|tip|fun|article), topic (optional key), postAs (image|video)',
+      async run(ctx, input = {}) {
+        const P = require('../social/publisher');
+        const format = P.FORMATS.includes(input.format) ? input.format : 'feature';
+        const r = await P.composePost({ format, topic: input.topic || undefined });
+        const mongoose = require('mongoose');
+        const id = new mongoose.Types.ObjectId();
+        const row = await SocialPost.create({ _id: id, slotKey: `social:manual:${id}`, status: 'draft', postAs: input.postAs === 'video' ? 'video' : 'image', editedBy: 'Ada (AI team)', ...P.fieldsFrom(r) });
+        P.renderLater(row);
+        return { summary: `Drafted an extra ${row.postAs === 'video' ? 'Reel' : 'picture'} (${format}${r.topic ? `: ${r.topic}` : ''}) in Social posts → One-off drafts, ready for you to post`, result: { post: String(row._id) } };
+      },
+    },
+  ],
+};
+
+// ════════════════════════════════════════════════════════════════════
+// Tunde: sales
+// ════════════════════════════════════════════════════════════════════
+const LAGOS_CHANNELS = [
+  { types: ['estate_manager'], roles: ['Managing Director', 'Facility Manager', 'Head of Operations', 'CEO'], keywords: 'facility management company managing residential estates' },
+  { types: ['security_company'], roles: ['Managing Director', 'CEO', 'Head of Operations', 'Founder'], keywords: 'private security company guarding gated estates' },
+  { types: ['developer'], roles: ['CEO', 'Managing Director', 'Founder', 'Director'], keywords: 'gated estate developer new estate' },
+  { types: ['residents_assoc'], roles: ['Chairman', 'Estate Manager', 'Director'], keywords: 'estate residents association chairman' },
+];
+const LAGOS_AREAS = ['Lekki', 'Ajah', 'Ikoyi', 'Victoria Island', 'Magodo', 'Gbagada', 'Ikeja GRA', 'Surulere', 'Yaba', 'Sangotedo', 'Chevron', 'Ikota'];
+
+// "Not Applicable", "N/A"… aren't people to write to.
+const realName = (n = '') => /[a-z]{2,}/i.test(n) && !/not applicable|^n\/?a$|unknown|^none$|^info$/i.test(String(n).trim());
+const PITCH_CAP = () => Number(process.env.TEAM_DAILY_PITCH_CAP || 25);
+const tunde = {
+  key: 'tunde', name: 'Tunde', role: 'Sales lead', color: '#f59e0b',
+  mission: 'Finds Lagos facility managers, security companies, developers and residents\' association chairs, emails them, follows up, and briefs you before every demo.',
+  autopilotable: true,
+  jobs: [
+    {
+      key: 'prospects', title: 'Find new prospects', at: ['10:00', '15:00', '20:00'], assignable: true,
+      inputs: 'states (Nigerian state names, optional), keywords (optional), types (developer|estate_manager|property_company|investment_firm|government|residents_assoc, optional)',
+      async run(ctx, input = {}) {
+        const { findProspects } = require('../../controllers/pitchController');
+        // The plan: Lagos, through people who control many estates. Each run
+        // takes the next channel and the next part of Lagos.
+        const runs = await AgentTask.countDocuments({ agent: 'tunde', job: 'prospects', status: 'done' });
+        const channel = LAGOS_CHANNELS[runs % LAGOS_CHANNELS.length];
+        const area = LAGOS_AREAS[Math.floor(runs / LAGOS_CHANNELS.length) % LAGOS_AREAS.length];
+        const focus = input.states || input.types || input.keywords ? {} : { states: ['Lagos'], types: channel.types, roles: channel.roles, keywords: `${channel.keywords} ${area}` };
+        const r = await findProspects({ count: 15, statesPerRun: 1, ...focus, ...input });
+        if (r.added) ctx.log('insight', `Found ${r.added} new decision-makers in ${r.searched.join(', ')}: ${r.data.slice(0, 4).map((p) => `${p.name} (${p.company})`).join(', ')}${r.added > 4 ? '…' : ''}`);
+        return { summary: r.added ? `Found ${r.added} new prospects in ${r.searched.join(', ')}` : `Searched ${r.searched.join(', ')}: nothing new this time`, result: { added: r.added, searched: r.searched } };
+      },
+    },
+    {
+      key: 'outreach', title: 'Email new prospects', at: ['10:40', '15:40', '20:40'],
+      async run(ctx) {
+        const sentToday = await Prospect.countDocuments({ emailSentAt: { $gte: new Date(+ctx.now - DAY) } });
+        const room = Math.max(0, PITCH_CAP() - sentToday);
+        if (!room) return { summary: `Already emailed ${sentToday} prospects in 24 h (daily cap ${PITCH_CAP()})` };
+        const pending = await AgentTask.exists({ agent: 'tunde', job: 'outreach', status: 'needs_approval' });
+        if (pending) return { summary: 'An outreach batch is still waiting for your approval' };
+        // Lagos first (the plan), then everyone else; never government.
+        const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(room + 60).lean()).filter((p) => realName(p.name));
+        const isLagos = (p) => /lagos/i.test(p.state || '') || /lagos|lekki|ajah|ikoyi|victoria island|ikeja|magodo|gbagada|surulere|yaba/i.test(p.city || '');
+        const list = [...fresh.filter(isLagos), ...fresh.filter((p) => !isLagos(p))].slice(0, room);
+        if (!list.length) return { summary: 'No new prospects to email; the next search will find more' };
+        return {
+          summary: `Ready to email ${list.length} new prospect${list.length === 1 ? '' : 's'} the AreaConnector pitch`,
+          approval: { prospects: list.map((p) => ({ id: String(p._id), name: p.name, company: p.company, email: p.email, city: p.city })) },
+        };
+      },
+      async approve(ctx, task) {
+        const { sendPitchEmail } = require('../emailService');
+        let sent = 0, failed = 0;
+        for (const p of task.input.prospects || []) {
+          const pr = await Prospect.findById(p.id);
+          if (!pr || pr.emailSentAt || pr.status !== 'new') continue;
+          try {
+            const r = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city });
+            if (r?.skipped) continue;
+            pr.status = 'contacted'; pr.emailSentAt = new Date(); await pr.save();
+            sent++;
+          } catch (err) { failed++; console.warn('[team] pitch to', pr.email, err.message); }
+          await new Promise((r) => setTimeout(r, 1200)); // gentle on the sender
+        }
+        return { summary: `Emailed ${sent} prospect${sent === 1 ? '' : 's'}${failed ? ` (${failed} failed)` : ''}` };
+      },
+    },
+    {
+      key: 'follow-up', title: 'Follow up with prospects who went quiet', at: ['11:15'],
+      async run(ctx) {
+        const pending = await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval' });
+        if (pending) return { summary: 'Yesterday\'s follow-ups are still waiting for your approval' };
+        const due = await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null }).sort({ emailSentAt: 1 }).limit(10).lean();
+        if (!due.length) return { summary: 'No one is due a follow-up today' };
+        let emails;
+        if (isAiConfigured()) {
+          emails = await think(`${COMPANY}
+
+You are Tunde, AreaConnector's sales lead, writing short follow-up emails (signed off later as Michael Orizu, the founder) to people who got our pitch email about a week ago and didn't reply. Each email: 60–100 words, warm and human, Nigerian business English, one specific reason AreaConnector helps THEIR kind of organisation, and one easy ask (a 15-minute demo at ${SITE}/contact or starting the free trial). No pressure, no fake urgency, no invented facts. No sign-off (it's added).
+
+People:
+${due.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company} (${p.type}, ${p.city || 'Nigeria'})`).join('\n')}
+
+Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.8 }).catch(() => null);
+        }
+        const drafts = due.map((p, i) => {
+          const ai = Array.isArray(emails) ? emails.find((e) => e.n === i + 1) : null;
+          const first = p.name.split(' ')[0];
+          return {
+            id: String(p._id), name: p.name, company: p.company, email: p.email,
+            subject: ai?.subject || `Quick follow-up, ${first}`,
+            text: unsign(ai?.text) || `Hi ${first},\n\nI wrote last week about AreaConnector, the app that handles visitor passes, gate security and dues collection for sites like ${p.company}. I know inboxes get busy, so I'll keep this short.\n\nWould a 15-minute demo be useful? You can pick a time at ${SITE}/contact, or start the 14-day free trial yourself at ${SITE}.`,
+          };
+        });
+        return { summary: `Drafted ${drafts.length} follow-up email${drafts.length === 1 ? '' : 's'} to prospects who didn't reply`, approval: { emails: drafts } };
+      },
+      async approve(ctx, task) {
+        let sent = 0;
+        for (const e of task.input.emails || []) {
+          const pr = await Prospect.findById(e.id);
+          if (!pr || pr.followedUpAt || pr.status !== 'contacted') continue;
+          try {
+            await sendPersonal({ to: pr.email, subject: e.subject, text: e.text });
+            pr.followedUpAt = new Date(); await pr.save();
+            sent++;
+          } catch (err) { console.warn('[team] follow-up to', pr.email, err.message); }
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+        return { summary: `Sent ${sent} follow-up email${sent === 1 ? '' : 's'}` };
+      },
+    },
+    {
+      key: 'demo-prep', title: 'Prepare briefs for upcoming demos', every: 60,
+      async run(ctx) {
+        const demos = await DemoBooking.find({ status: 'booked', start: { $gte: ctx.now, $lte: new Date(+ctx.now + 2 * DAY) } }).lean();
+        const done = new Set((await AgentTask.find({ agent: 'tunde', job: 'demo-prep', 'result.briefs.demo': { $in: demos.map((d) => String(d._id)) } }).select('result').lean())
+          .flatMap((t) => (t.result?.briefs || []).map((b) => b.demo)));
+        const todo = demos.filter((d) => !done.has(String(d._id)));
+        if (!todo.length) return { summary: demos.length ? `${demos.length} demo${demos.length === 1 ? '' : 's'} coming up, all briefed` : 'No demos in the next 48 h' };
+        const briefs = [];
+        for (const d of todo) {
+          let brief = null;
+          if (isAiConfigured()) {
+            brief = await think(`${COMPANY}
+
+You are Tunde, AreaConnector's sales lead. Michael has a demo call on ${new Date(d.start).toLocaleString('en-GB', { timeZone: 'Africa/Lagos' })} (Lagos) with ${d.name}${d.company ? ` from ${d.company}` : ''} (${d.email}). Their note: "${d.notes || 'none'}".
+Search the web for the organisation and the person. Then write a short demo brief.
+Return ONLY JSON: {"who": string (2–3 sentences on them, say if you couldn't find much), "likelyNeeds": [string], "showFirst": [string] (which AreaConnector features to demo first), "questions": [string] (3 good discovery questions), "plan": string (suggested plan/price angle)}`, { search: true, temperature: 0.4, timeoutMs: 90_000 }).catch(() => null);
+          }
+          briefs.push({ demo: String(d._id), name: d.name, company: d.company, start: d.start, ...(brief || { who: 'No AI brief (Gemini unavailable).', likelyNeeds: [], showFirst: ['Visitor passes and gate check-in', 'Dues collection with Paystack'], questions: ['How do visitors get in today?', 'How are dues collected and chased?', 'What does security struggle with?'] }) });
+          ctx.log('insight', `Demo brief ready: ${d.name}${d.company ? ` (${d.company})` : ''}, ${new Date(d.start).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', weekday: 'short', hour: '2-digit', minute: '2-digit' })}`);
+        }
+        return { summary: `Prepared ${briefs.length} demo brief${briefs.length === 1 ? '' : 's'}`, result: { briefs } };
+      },
+    },
+  ],
+};
+
+// ════════════════════════════════════════════════════════════════════
+// Kemi: content & SEO marketer
+// ════════════════════════════════════════════════════════════════════
+const PLAN_KEY = 'team.kemi.plan';
+const kemi = {
+  key: 'kemi', name: 'Kemi', role: 'Content & SEO marketer', color: '#8b5cf6',
+  mission: 'Publishes an estate article every day on what Lagos estate managers and residents search for, so Google sends us visitors.',
+  jobs: [
+    {
+      key: 'seo-plan', title: 'Plan articles people are searching for', at: ['06:45'],
+      async run(ctx) {
+        if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        const m = await ctx.metrics();
+        const titles = (await Article.find({ status: 'published' }).sort({ publishedAt: -1 }).limit(120).select('title').lean()).map((a) => a.title);
+        const plan = await think(`${COMPANY}
+
+You are Kemi, AreaConnector's content and SEO marketer. Goal (the plan): articles that rank on Google and bring LAGOS ESTATE decision-makers to area-connector.com: estate and facility managers, residents' association chairmen and excos, property developers, security companies, and residents who'll push their estate to adopt it.
+What's working on the site:
+${M.brief(m)}
+Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 5 estate article ideas with clear search intent that we have NOT covered. Our existing titles:
+${titles.map((t) => `- ${t}`).join('\n')}
+Return ONLY JSON: [{"title": string (sentence case, contains the search phrase), "category": "Guide"|"Security"|"Payments"|"Community"|"Management"|"Product", "sector": "estate", "keyword": string, "why": string}]`, { search: true, temperature: 0.6, timeoutMs: 90_000 });
+        const ideas = (Array.isArray(plan) ? plan : []).filter((p) => p.title && p.category).slice(0, 5);
+        await setCfg(PLAN_KEY, ideas);
+        if (ideas.length) ctx.log('insight', `Content plan: ${ideas.map((i) => `“${i.title}”`).join(', ')}`);
+        return { summary: `Planned ${ideas.length} search-led articles`, result: { ideas } };
+      },
+    },
+    {
+      key: 'daily-article', title: 'Publish today\'s article', at: ['07:30'],
+      async run(ctx) {
+        const start = new Date(+ctx.now - ((+ctx.now + 36e5) % DAY)); // Lagos midnight
+        const today = await Article.findOne({ status: 'published', publishedAt: { $gte: start, $lte: ctx.now } }).select('title slug').lean();
+        if (today) return { summary: `Today's article is already live: “${today.title}”` };
+        // No plan left: make one first, so the article is an estate one.
+        if (!(await getCfg(PLAN_KEY, [])).length && isAiConfigured()) await kemi.jobs.find((j) => j.key === 'seo-plan').run(ctx).catch(() => {});
+        return writeFromPlan(ctx);
+      },
+    },
+    {
+      key: 'write-article', title: 'Write and publish an article', assignable: true,
+      inputs: 'title (required), category (Guide|Security|Payments|Community|Management|Product), sector (estate|university|school|hotel|industrial|hospital)',
+      async run(ctx, input = {}) { return writeFromPlan(ctx, input.title ? input : null); },
+    },
+  ],
+};
+
+async function writeFromPlan(ctx, idea) {
+  const { writeArticle } = require('../blogWriter');
+  let plan = await getCfg(PLAN_KEY, []);
+  const pick = idea || plan[0] || null;
+  const a = await writeArticle(pick ? [pick.category || 'Guide', pick.title, pick.sector || 'estate'] : undefined);
+  if (!idea && pick) await setCfg(PLAN_KEY, plan.slice(1));
+  if (process.env.NETLIFY_BUILD_HOOK) fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' }).catch(() => {});
+  ctx.log('done', `Published “${a.title}” → ${SITE}/blog/${a.slug}`);
+  return { summary: `Published “${a.title}”`, result: { article: String(a._id), url: `${SITE}/blog/${a.slug}` } };
+}
+
+// ════════════════════════════════════════════════════════════════════
+// Bayo: growth analyst (chairs the standup)
+// ════════════════════════════════════════════════════════════════════
+const PULSE_KEY = 'team.bayo.lastPulse';
+const bayo = {
+  key: 'bayo', name: 'Bayo', role: 'Growth lead', color: '#0ea5e9',
+  mission: 'Owns the goal (25 paying Lagos estates by March), watches traffic, sign-ups and demos around the clock, and sets the team\'s priorities.',
+  jobs: [
+    {
+      key: 'pulse', title: 'Check the numbers', every: 180,
+      async run(ctx) {
+        const m = await ctx.metrics();
+        const prev = await getCfg(PULSE_KEY, null);
+        const notes = [];
+        if (prev) {
+          if (m.signups.estatesTotal > prev.estatesTotal) notes.push(['alert', `🎉 New sign-up: ${m.signups.estatesTotal - prev.estatesTotal} new site${m.signups.estatesTotal - prev.estatesTotal === 1 ? '' : 's'} joined`]);
+          if (m.demos.upcoming > prev.demosUpcoming) notes.push(['alert', `📅 New demo booked (${m.demos.upcoming} upcoming)`]);
+          const newRefs = m.site.referrers.filter((r) => !(prev.referrers || []).includes(r.key));
+          if (newRefs.length) notes.push(['insight', `New traffic source: ${newRefs.map((r) => `${r.key} (${r.n})`).join(', ')}`]);
+        }
+        if (m.site.views24 === 0) notes.push(['alert', 'No website visits in the last 24 hours']);
+        notes.forEach(([k, t]) => ctx.log(k, t));
+        await setCfg(PULSE_KEY, { estatesTotal: m.signups.estatesTotal, demosUpcoming: m.demos.upcoming, referrers: m.site.referrers.map((r) => r.key), at: ctx.now });
+        return { summary: `Goal ${m.goal.payingLagos}/${m.goal.target} paying Lagos estates (${m.goal.daysLeft} days left) · ${m.site.views24} visits in 24 h · ${m.site.visitors7} visitors this week (${m.site.visitorsChange >= 0 ? '+' : ''}${m.site.visitorsChange}%) · ${m.signups.estates7} sign-ups · ${m.demos.upcoming} demos ahead`, result: { metrics: m } };
+      },
+    },
+    {
+      key: 'growth-plan', title: 'Pick today\'s growth moves and hand them out', at: ['14:00'],
+      async run(ctx) {
+        if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        const m = await ctx.metrics();
+        const moves = await think(`${COMPANY}
+
+You are Bayo, AreaConnector's growth lead. The numbers:
+${M.brief(m)}
+
+Pick the 3 highest-impact moves the team can make in the next 24 hours toward the goal (25 paying Lagos estates) and out of low visibility, following THE PLAN. Each must be one of these jobs (and nothing else):
+${assignableList()}
+Be specific (which states, which article title, which post). Return ONLY JSON: [{"agent": string, "job": string, "title": string (what and why, one line), "input": object}]`, { temperature: 0.6 });
+        const made = await handoffs(ctx, moves, 'bayo');
+        return { summary: made.length ? `Handed out ${made.length} growth moves: ${made.map((x) => x.title).join('; ')}` : 'No new moves today', result: { moves: made } };
+      },
+    },
+  ],
+};
+
+// ════════════════════════════════════════════════════════════════════
+// Ngozi: customer success
+// ════════════════════════════════════════════════════════════════════
+const ngozi = {
+  key: 'ngozi', name: 'Ngozi', role: 'Customer success', color: '#10b981',
+  mission: 'Welcomes every new site, notices when a customer goes quiet, and reaches out before they leave.',
+  autopilotable: true,
+  jobs: [
+    {
+      key: 'new-signups', title: 'Welcome new sign-ups', every: 120,
+      async run(ctx) {
+        const fresh = await Estate.find({ isDemo: { $ne: true }, createdAt: { $gte: new Date(+ctx.now - 2 * 36e5 - 6e4) } }).select('name site.type').lean();
+        fresh.forEach((e) => ctx.log('alert', `🎉 ${e.name} just signed up${e.site?.type ? ` (${e.site.type})` : ''}. I'll check they get set up`));
+        return { summary: fresh.length ? `${fresh.length} new sign-up${fresh.length === 1 ? '' : 's'}: ${fresh.map((e) => e.name).join(', ')}` : 'No new sign-ups in the last 2 h' };
+      },
+    },
+    {
+      key: 'health', title: 'Check on customers who went quiet', at: ['11:45'], assignable: true, inputs: 'none',
+      async run(ctx) {
+        // Real customers only: on trial or paying, or lapsed in the last 45
+        // days (win-back). Never our own or test addresses.
+        const ignore = new Set([...(ctx.settings.ignoreEmails || []), ...(await require('../../models/User').find({ role: 'super_admin' }).select('email').lean()).map((u) => u.email)].map((e) => String(e).toLowerCase()));
+        const quiet = (await M.quietSites(ctx.now)).filter((s) => s.email && s.ageDays >= 3 && !ignore.has(s.email.toLowerCase())
+          && (['trial', 'active'].includes(s.status) || (s.status === 'expired' && ctx.now - new Date(s.trialEndsAt || s.subUpdatedAt || 0) < 45 * DAY)));
+        const recent = new Set((await AgentTask.find({ agent: 'ngozi', job: 'health', createdAt: { $gte: new Date(+ctx.now - 14 * DAY) } }).select('input').lean())
+          .flatMap((t) => (t.input?.emails || []).map((e) => e.estate)));
+        const todo = quiet.filter((s) => !recent.has(s.id)).slice(0, 8);
+        if (quiet.length) ctx.log('insight', `${quiet.length} site${quiet.length === 1 ? '' : 's'} had no visitor passes in 7 days: ${quiet.slice(0, 5).map((s) => s.name).join(', ')}${quiet.length > 5 ? '…' : ''}`);
+        if (!todo.length) return { summary: quiet.length ? `${quiet.length} quiet sites, all contacted in the last 2 weeks` : 'Every site is active' };
+        let ai = null;
+        if (isAiConfigured()) {
+          ai = await think(`${COMPANY}
+
+You are Ngozi, AreaConnector's customer success manager, writing short check-in emails (signed later as Michael Orizu, founder) to managers whose site has had no visitor passes in a week. 50–90 words each: friendly, no guilt, offer one concrete tip to get value (e.g. invite residents with the CSV bulk invite, set up guards on the AreaGuards app, create a payment schedule) and offer a quick call. No sign-off.
+Sites:
+${todo.map((s, i) => `${i + 1}. ${s.name}, manager ${s.manager || 'unknown'}, ${s.status === 'expired' ? 'subscription lapsed (win them back gently)' : s.status === 'active' ? 'paying customer' : 'on free trial'}${s.trialEndsAt && new Date(s.trialEndsAt) > ctx.now ? `, trial ends ${new Date(s.trialEndsAt).toDateString()}` : ''}, joined ${s.ageDays} days ago`).join('\n')}
+Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.7 }).catch(() => null);
+        }
+        const emails = todo.map((s, i) => {
+          const a = Array.isArray(ai) ? ai.find((e) => e.n === i + 1) : null;
+          const first = (s.manager || '').split(' ')[0] || 'there';
+          return { estate: s.id, site: s.name, email: s.email, subject: a?.subject || `How is ${s.name} getting on?`, text: unsign(a?.text) || `Hi ${first},\n\nI noticed ${s.name} hasn't created any visitor passes this week, so I wanted to check in. The quickest win is usually inviting your residents in one go with the CSV bulk invite in the admin, then adding your guards to the AreaGuards app.\n\nIf it would help, reply and I'll set up a quick call to get you going.` };
+        });
+        return { summary: `Drafted ${emails.length} check-in email${emails.length === 1 ? '' : 's'} to quiet customers`, approval: { emails } };
+      },
+      async approve(ctx, task) {
+        let sent = 0;
+        for (const e of task.input.emails || []) {
+          try { await sendPersonal({ to: e.email, subject: e.subject, text: e.text }); sent++; } catch (err) { console.warn('[team] check-in to', e.email, err.message); }
+        }
+        return { summary: `Sent ${sent} check-in email${sent === 1 ? '' : 's'}` };
+      },
+    },
+  ],
+};
+
+const AGENTS = [bayo, ada, tunde, kemi, ngozi];
+const byKey = Object.fromEntries(AGENTS.map((a) => [a.key, a]));
+const findJob = (agent, job) => byKey[agent]?.jobs.find((j) => j.key === job) || null;
+
+function assignableList() {
+  return AGENTS.flatMap((a) => a.jobs.filter((j) => j.assignable).map((j) => `- agent "${a.key}" (${a.name}, ${a.role}), job "${j.key}": ${j.title}. input: ${j.inputs || 'none'}`)).join('\n');
+}
+
+// Turn AI-proposed moves into tasks, keeping only real agents and jobs, and
+// never queueing a job that's already waiting to run.
+async function handoffs(ctx, moves, from) {
+  const made = [];
+  for (const mv of (Array.isArray(moves) ? moves : []).slice(0, 6)) {
+    const job = findJob(mv.agent, mv.job);
+    if (!job?.assignable || !mv.title) continue;
+    if (made.some((x) => x.agent === mv.agent && x.job === mv.job)) continue;
+    if (await AgentTask.exists({ agent: mv.agent, job: mv.job, status: 'queued' })) continue;
+    const t = await ctx.handoff(mv.agent, mv.job, String(mv.title).slice(0, 200), mv.input && typeof mv.input === 'object' ? mv.input : {}, from);
+    made.push({ agent: mv.agent, job: mv.job, title: t.title, task: t._id });
+  }
+  return made;
+}
+
+module.exports = { AGENTS, byKey, findJob, assignableList, handoffs, sendPersonal };

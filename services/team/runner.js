@@ -1,0 +1,261 @@
+// Runs the AI team (agents.js) around the clock. A one-minute tick:
+//   - starts each scheduled job when its Lagos time comes (or every N
+//     minutes), once per window: the window is the task's unique runKey, so
+//     restarts and extra server instances never double-run a job;
+//   - works through queued tasks (from the standup, other agents or the
+//     admin), each agent one task at a time, agents in parallel;
+//   - holds the morning report (07:00) and the standup (09:00), meetings.js.
+// Emails to people outside the company wait for approval in admin → AI team
+// unless that agent is on autopilot (settings).
+//
+// Env: TEAM_ENABLED=off stops it. TEAM_DAILY_PITCH_CAP (default 25).
+
+const AgentTask = require('../../models/AgentTask');
+const AgentActivity = require('../../models/AgentActivity');
+const AppConfig = require('../../models/AppConfig');
+const { AGENTS, byKey, findJob } = require('./agents');
+const M = require('./metrics');
+
+const TZ = 'Africa/Lagos';
+const SETTINGS_KEY = 'team.settings';
+// ignoreEmails: our own addresses, so the team never emails us as a customer.
+const DEFAULTS = { autopilot: { tunde: false, ngozi: false }, paused: {}, reportTo: [], ignoreEmails: ['orizu1996@gmail.com', 'michael@greenerbooks.co.uk', 'michael@area-connector.com'] };
+
+const isEnabled = () => process.env.TEAM_ENABLED !== 'off' && process.env.NODE_ENV !== 'test';
+
+// ── Lagos time ──────────────────────────────────────────────────────
+const parts = (d) => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  .formatToParts(d).reduce((o, p) => ({ ...o, [p.type]: p.value }), {});
+const lagosDay = (d = new Date()) => { const p = parts(d); return `${p.year}-${p.month}-${p.day}`; };
+const lagosHM = (d = new Date()) => { const p = parts(d); return `${p.hour}:${p.minute}`; };
+const lagosAt = (day, hm) => { const [y, mo, da] = day.split('-').map(Number); const [h, mi] = hm.split(':').map(Number); return new Date(Date.UTC(y, mo - 1, da, h - 1, mi)); };
+
+// ── Settings ────────────────────────────────────────────────────────
+let settings = { ...DEFAULTS };
+async function loadSettings() {
+  const v = (await AppConfig.findOne({ key: SETTINGS_KEY }).lean())?.value || {};
+  settings = { ...DEFAULTS, ...v, autopilot: { ...DEFAULTS.autopilot, ...(v.autopilot || {}) }, paused: { ...(v.paused || {}) } };
+  return settings;
+}
+async function saveSettings(patch) {
+  await loadSettings();
+  const next = { ...settings };
+  if (patch.autopilot) next.autopilot = { ...next.autopilot, ...patch.autopilot };
+  if (patch.paused) next.paused = { ...next.paused, ...patch.paused };
+  if (Array.isArray(patch.ignoreEmails)) next.ignoreEmails = patch.ignoreEmails.map((e) => String(e).trim().toLowerCase()).filter((e) => e.includes('@')).slice(0, 50);
+  if (Array.isArray(patch.reportTo)) next.reportTo = patch.reportTo.map((e) => String(e).trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 5);
+  await AppConfig.updateOne({ key: SETTINGS_KEY }, { $set: { value: next } }, { upsert: true });
+  settings = next;
+  return settings;
+}
+
+// ── Feed ────────────────────────────────────────────────────────────
+async function log(agent, kind, text, extra = {}) {
+  const row = await AgentActivity.create({ agent, kind, text: String(text).slice(0, 600), ...extra }).catch(() => null);
+  if (row) {
+    try { require('../socketService').emitPlatform?.('team', null, { agent, kind: row.kind, text: row.text }); } catch { /* ignore */ }
+  }
+  return row;
+}
+
+// A short cache so a busy minute doesn't recount the whole database.
+let metricsCache = { at: 0, value: null };
+async function metrics() {
+  if (Date.now() - metricsCache.at < 5 * 6e4 && metricsCache.value) return metricsCache.value;
+  metricsCache = { at: Date.now(), value: await M.snapshot() };
+  return metricsCache.value;
+}
+
+function ctxFor(agent, task) {
+  return {
+    now: new Date(), settings,
+    metrics,
+    log: (kind, text, data) => log(agent, kind, text, { task: task?._id, data }),
+    handoff: (to, job, title, input = {}, from = agent) => handoff(to, job, title, input, from),
+  };
+}
+
+async function handoff(to, job, title, input = {}, from = 'you') {
+  const t = await AgentTask.create({ agent: to, job, title, input, source: from === 'you' ? 'admin' : from === 'standup' ? 'standup' : 'agent', status: 'queued' });
+  if (from !== 'you' && from !== 'standup' && from !== to) await log(from, 'handoff', `Asked ${byKey[to]?.name || to}: ${title}`, { task: t._id });
+  return t;
+}
+
+// ── Running a task ──────────────────────────────────────────────────
+const busy = new Set(); // agents working right now (this instance)
+
+async function runTask(task) {
+  const agent = byKey[task.agent];
+  const job = findJob(task.agent, task.job);
+  if (!agent || !job) {
+    await AgentTask.updateOne({ _id: task._id }, { $set: { status: 'failed', error: 'Unknown agent or job', finishedAt: new Date() } });
+    return;
+  }
+  busy.add(task.agent);
+  const ctx = ctxFor(task.agent, task);
+  try {
+    if (task.source !== 'schedule' || !job.every) await log(task.agent, 'start', task.title, { task: task._id });
+    const out = (await job.run(ctx, task.input || {})) || {};
+    if (out.approval) {
+      const auto = settings.autopilot?.[task.agent];
+      Object.assign(task, { input: { ...(task.input || {}), ...out.approval }, summary: out.summary });
+      if (auto && job.approve) {
+        task.status = 'approved'; task.decidedBy = 'autopilot';
+        await task.save();
+        const done = await job.approve(ctx, task);
+        Object.assign(task, { status: 'done', summary: `${out.summary} → ${done.summary} (autopilot)`, result: done.result, finishedAt: new Date() });
+        await log(task.agent, 'done', task.summary, { task: task._id });
+      } else {
+        task.status = 'needs_approval';
+        await log(task.agent, 'alert', `Needs your OK: ${out.summary}`, { task: task._id });
+      }
+    } else {
+      Object.assign(task, { status: 'done', summary: out.summary || 'Done', result: out.result, finishedAt: new Date() });
+      // Frequent checks only reach the feed when they found something.
+      if (!job.every || task.source !== 'schedule') await log(task.agent, 'done', task.summary, { task: task._id });
+    }
+    await task.save();
+  } catch (err) {
+    console.error(`[team] ${task.agent}/${task.job} failed: ${err.message}`);
+    await AgentTask.updateOne({ _id: task._id }, { $set: { status: 'failed', error: String(err.message).slice(0, 500), finishedAt: new Date() } });
+    await log(task.agent, 'error', `${task.title} failed: ${String(err.message).slice(0, 200)}`, { task: task._id });
+  } finally {
+    busy.delete(task.agent);
+  }
+}
+
+// The admin said yes (or no) to a waiting task.
+async function decide(id, yes, who) {
+  await loadSettings();
+  const task = await AgentTask.findOneAndUpdate({ _id: id, status: 'needs_approval' }, { $set: { status: yes ? 'approved' : 'rejected', decidedBy: who } }, { new: true });
+  if (!task) throw Object.assign(new Error('That task is no longer waiting for approval'), { status: 409 });
+  if (!yes) { await log(task.agent, 'note', `You turned down: ${task.summary || task.title}`, { task: task._id }); return task; }
+  const job = findJob(task.agent, task.job);
+  busy.add(task.agent);
+  try {
+    const done = await job.approve(ctxFor(task.agent, task), task);
+    Object.assign(task, { status: 'done', summary: `${task.summary} → ${done.summary}`, result: done.result, finishedAt: new Date() });
+    await task.save();
+    await log(task.agent, 'done', `${done.summary} (approved by you)`, { task: task._id });
+  } catch (err) {
+    Object.assign(task, { status: 'failed', error: err.message, finishedAt: new Date() });
+    await task.save();
+    await log(task.agent, 'error', `Couldn't finish after approval: ${err.message}`, { task: task._id });
+  } finally {
+    busy.delete(task.agent);
+  }
+  return task;
+}
+
+// ── Schedule ────────────────────────────────────────────────────────
+// Which scheduled runs are due now: [{ agent, job, runKey }].
+function dueRuns(now = new Date()) {
+  const day = lagosDay(now);
+  const out = [];
+  for (const a of AGENTS) {
+    for (const j of a.jobs) {
+      if (j.at) {
+        for (const hm of j.at) {
+          const at = lagosAt(day, hm);
+          if (now >= at && now - at < 45 * 6e4) out.push({ agent: a.key, job: j.key, title: j.title, runKey: `${a.key}:${j.key}:${day}T${hm}` });
+        }
+      } else if (j.every) {
+        const slot = Math.floor(now.getTime() / (j.every * 6e4));
+        out.push({ agent: a.key, job: j.key, title: j.title, runKey: `${a.key}:${j.key}:e${j.every}:${slot}` });
+      }
+    }
+  }
+  return out;
+}
+
+// When each scheduled job runs next (for the admin page).
+function nextRuns(now = new Date()) {
+  const res = {};
+  for (const a of AGENTS) {
+    res[a.key] = a.jobs.filter((j) => j.at || j.every).map((j) => {
+      let next;
+      if (j.every) next = new Date((Math.floor(now.getTime() / (j.every * 6e4)) + 1) * j.every * 6e4);
+      else {
+        const day = lagosDay(now);
+        const times = j.at.map((hm) => lagosAt(day, hm)).filter((t) => t > now);
+        next = times[0] || lagosAt(lagosDay(new Date(+now + 864e5)), j.at[0]);
+      }
+      return { job: j.key, title: j.title, next, every: j.every || null, at: j.at || null };
+    }).sort((x, y) => x.next - y.next);
+  }
+  return res;
+}
+
+async function claimScheduled(now) {
+  for (const r of dueRuns(now)) {
+    if (settings.paused?.[r.agent] || busy.has(r.agent)) continue;
+    let task;
+    try {
+      task = await AgentTask.create({ agent: r.agent, job: r.job, title: r.title, runKey: r.runKey, source: 'schedule', status: 'running', startedAt: now });
+    } catch (err) {
+      if (err.code === 11000) continue; // this window already ran
+      throw err;
+    }
+    runTask(task).catch(() => {});
+  }
+}
+
+async function claimQueued(now) {
+  for (const a of AGENTS) {
+    if (settings.paused?.[a.key] || busy.has(a.key)) continue;
+    const task = await AgentTask.findOneAndUpdate(
+      { agent: a.key, status: 'queued', dueAt: { $lte: now } },
+      { $set: { status: 'running', startedAt: now } },
+      { sort: { dueAt: 1 }, new: true },
+    );
+    if (task) runTask(task).catch(() => {});
+  }
+}
+
+let timer = null;
+let ticking = false;
+async function tick(now = new Date()) {
+  if (ticking) return;
+  ticking = true;
+  try {
+    await loadSettings();
+    await claimScheduled(now);
+    await claimQueued(now);
+    await require('./meetings').maybeHold(now, { log, metrics, handoff, settings }).catch((err) => console.error('[team] meeting failed:', err.message));
+  } finally {
+    ticking = false;
+  }
+}
+
+async function recoverStale() {
+  // Tasks left "running" by a restart.
+  const n = await AgentTask.updateMany({ status: 'running', startedAt: { $lt: new Date(Date.now() - 30 * 6e4) } }, { $set: { status: 'failed', error: 'Interrupted by a server restart', finishedAt: new Date() } });
+  if (n.modifiedCount) console.log(`[team] ${n.modifiedCount} interrupted task(s) marked failed`);
+}
+
+function startTeam() {
+  if (timer || !isEnabled()) {
+    if (!isEnabled()) console.log('🤖 AI team: DISABLED (TEAM_ENABLED=off)');
+    return;
+  }
+  console.log(`🤖 AI team: ${AGENTS.map((a) => a.name).join(', ')} working around the clock`);
+  setTimeout(() => recoverStale().then(() => tick()).catch((err) => console.error('[team] tick failed:', err.message)), 45_000);
+  timer = setInterval(() => tick().catch((err) => console.error('[team] tick failed:', err.message)), 60_000);
+}
+
+// Run a job now (admin "Run now", or an instruction).
+async function runNow(agent, job, input = {}, title) {
+  const j = findJob(agent, job);
+  if (!j) throw Object.assign(new Error('Unknown agent or job'), { status: 400 });
+  const t = await AgentTask.create({ agent, job, title: title || j.title, input, source: 'admin', status: 'queued' });
+  await loadSettings();
+  if (!busy.has(agent) && !settings.paused?.[agent]) {
+    const claimed = await AgentTask.findOneAndUpdate({ _id: t._id, status: 'queued' }, { $set: { status: 'running', startedAt: new Date() } }, { new: true });
+    if (claimed) runTask(claimed).catch(() => {});
+  }
+  return t;
+}
+
+const status = () => ({ busy: [...busy] });
+
+module.exports = { startTeam, tick, runNow, decide, log, metrics, handoff, loadSettings, saveSettings, getSettings: () => settings, nextRuns, status, lagosDay, lagosAt, lagosHM, isEnabled };

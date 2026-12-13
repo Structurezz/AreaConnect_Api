@@ -80,7 +80,12 @@ ${place?.directionsUrl ? `
     </div>
   </div>
 
-  <p style="text-align:center;font-size:12px;color:#9CA3AF;margin-top:20px;">Powered by Area Connector Technologies &nbsp;&middot;&nbsp; RC 9607864</p>
+  <!-- Every pass reaches someone outside the site: invite them to get it too (tagged for Visitor insights) -->
+  <div style="margin-top:20px;padding:14px 18px;border-radius:12px;background:#ECFDF5;text-align:center;font-size:13px;color:#065F46;line-height:1.5;">
+    Want visitor passes like this where you live or work?<br>
+    <a href="https://area-connector.com/?utm_source=visitor-pass&amp;utm_medium=email" style="color:#059669;font-weight:700;">Get AreaConnector for your site &rarr;</a>
+  </div>
+  <p style="text-align:center;font-size:12px;color:#9CA3AF;margin-top:14px;">Powered by Area Connector Technologies &nbsp;&middot;&nbsp; RC 9607864</p>
 </div>
 </body></html>`,
   });
@@ -2101,6 +2106,8 @@ const sendDuesEnforcementEmail = async ({ to, name, estateName, kind, subject, l
 };
 
 module.exports = {
+  sendEmail,
+  FROM,
   sendDuesEnforcementEmail,
   sendPodcastInviteEmail,
   sendManagerOnboardEmail,

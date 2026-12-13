@@ -268,11 +268,11 @@ exports.getSearchOptions = async (req, res) => {
   }
 };
 
-exports.generateProspects = async (req, res) => {
-  try {
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(503).json({ success: false, message: 'Gemini API key not configured' });
-    }
+// Search the web (Gemini + Google Search) for new decision-makers and save
+// them as prospects. Used by the admin's Generate button and the AI sales
+// agent (services/team). Returns { added, total, searched, data, message }.
+async function findProspects(body = {}) {
+    if (!process.env.GEMINI_API_KEY) throw Object.assign(new Error('Gemini API key not configured'), { status: 503 });
 
     const {
       count = 25,
@@ -282,7 +282,7 @@ exports.generateProspects = async (req, res) => {
       roles = [],           // decision-maker titles; empty = defaults
       keywords = '',        // free-text extra terms, e.g. "Lekki Phase 1", "serviced apartments"
       statesPerRun = 3,
-    } = req.body;
+    } = body;
     const batchSize = Math.min(Math.max(Number(count) || 25, 5), 50);
     const perRun    = Math.min(Math.max(Number(statesPerRun) || 3, 1), 5);
 
@@ -366,12 +366,12 @@ Only include entries with a real, publicly listed email. Never invent emails. Pr
       }
       if (!generated) {
         console.error('[generateProspects] parse error:', parseErr.message, '\nRaw:', text.slice(0, 400));
-        return res.status(500).json({ success: false, message: 'AI returned invalid JSON. Try again.' });
+        throw new Error('AI returned invalid JSON. Try again.');
       }
     }
 
     if (!Array.isArray(generated)) {
-      return res.status(500).json({ success: false, message: 'AI returned unexpected format. Try again.' });
+      throw new Error('AI returned unexpected format. Try again.');
     }
 
     const VALID_TYPES = Prospect.schema.path('type').enumValues;
@@ -381,7 +381,7 @@ Only include entries with a real, publicly listed email. Never invent emails. Pr
     const newProspects = [];
     for (const p of generated) {
       const email = String(p.email || '').toLowerCase().trim();
-      if (!p.name || !p.company || !EMAIL_RE.test(email) || seen.has(email)) continue;
+      if (!p.name || /not applicable|^n\/?a$|unknown|^none$/i.test(String(p.name).trim()) || !p.company || !EMAIL_RE.test(email) || seen.has(email)) continue;
       seen.add(email);
       newProspects.push({
         name:    p.name,
@@ -400,17 +400,23 @@ Only include entries with a real, publicly listed email. Never invent emails. Pr
 
     const searched = targets.map(s => s.name);
     if (newProspects.length === 0) {
-      return res.json({ success: true, added: 0, searched, message: 'No new unique prospects found. Try again for a different batch.' });
+      return { added: 0, searched, message: 'No new unique prospects found. Try again for a different batch.' };
     }
 
     await Prospect.insertMany(newProspects, { ordered: false });
     const newTotal = await Prospect.countDocuments();
 
     console.log(`[generateProspects] Added ${newProspects.length} prospects from ${searched.join(', ')}. Total: ${newTotal}`);
-    return res.json({ success: true, added: newProspects.length, total: newTotal, searched, data: newProspects });
+    return { added: newProspects.length, total: newTotal, searched, data: newProspects };
+}
+
+exports.findProspects = findProspects;
+exports.generateProspects = async (req, res) => {
+  try {
+    return res.json({ success: true, ...(await findProspects(req.body)) });
   } catch (err) {
     console.error('[generateProspects]', err.message);
-    return res.status(500).json({ success: false, message: err.message || 'Generation failed' });
+    return res.status(err.status || 500).json({ success: false, message: err.message || 'Generation failed' });
   }
 };
 

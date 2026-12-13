@@ -10,7 +10,7 @@ const prospectSchema = new mongoose.Schema({
   state:   { type: String, default: '' },
   type: {
     type: String,
-    enum: ['developer', 'estate_manager', 'property_company', 'investment_firm', 'government', 'residents_assoc'],
+    enum: ['developer', 'estate_manager', 'property_company', 'investment_firm', 'government', 'residents_assoc', 'security_company'],
     default: 'estate_manager',
   },
   status: {
@@ -20,6 +20,7 @@ const prospectSchema = new mongoose.Schema({
   },
   website:     { type: String, default: '' },
   emailSentAt: { type: Date },
+  followedUpAt: { type: Date },   // the AI sales agent's follow-up email (services/team)
   notes:       { type: String, default: '' },
 }, { timestamps: true });
 

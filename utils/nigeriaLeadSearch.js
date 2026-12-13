@@ -64,6 +64,7 @@ const LEAD_TYPES = {
   investment_firm:  { label: 'Investment Firms',       search: 'real estate investment firm / REIT' },
   government:       { label: 'Housing Agencies',       search: 'state housing corporation / housing agency' },
   residents_assoc:  { label: 'Residents Associations', search: 'estate residents association / landlords association (CDA)' },
+  security_company: { label: 'Security Companies',     search: 'private security / guard services company that guards gated estates' },
 };
 
 const ROLES = ['CEO', 'Managing Director', 'Founder', 'Director', 'Estate Manager', 'Facility Manager', 'Head of Operations', 'Chairman'];

@@ -131,6 +131,7 @@ app.use('/api/calls', require('./routes/calls'));
 app.use('/api/safety', require('./routes/safety'));
 app.use('/api/public/avatar', require('./routes/publicAvatar'));
 app.use('/api/social', require('./routes/social'));
+app.use('/api/ai-team', require('./routes/aiTeam'));
 
 // Health check
 app.get('/health', (req, res) => {
@@ -202,10 +203,14 @@ mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/estate_ma
     if (process.env.NODE_ENV !== 'test') require('./services/alertRouting').startEscalationSweeper();
     // Landing-site blog: Gemini writes and publishes one article a day.
     // Opt-out with BLOG_AUTOPUBLISH=off.
-    if (process.env.NODE_ENV !== 'test') require('./services/blogWriter').startBlogWriter();
+    // While the AI team runs, Kemi (services/team) writes the daily article instead.
+    if (process.env.NODE_ENV !== 'test' && process.env.TEAM_ENABLED === 'off') require('./services/blogWriter').startBlogWriter();
     // Facebook / Instagram posts, four a day (admin → Social). Off unless
     // SOCIAL_DAILY_POSTS_ENABLED=true.
     if (process.env.NODE_ENV !== 'test') require('./services/social/publisher').startSocialScheduler();
+    // The AI team: five agents working around the clock, a 07:00 morning
+    // report and a 09:00 standup (admin → AI team). Off with TEAM_ENABLED=off.
+    require('./services/team/runner').startTeam();
   })
   .catch(err => {
     console.error('❌ MongoDB connection error:', err.message);
