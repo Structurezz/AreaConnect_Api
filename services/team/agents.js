@@ -67,7 +67,9 @@ const ada = {
           ctx.log('note', `Redrawing a ${row.postAs === 'video' ? 'Reel' : 'picture'} that failed to draw (${row.format}, ${row.slotTime || 'one-off'})`);
           await P.renderRow(row).catch(() => {});
         }
-        const failed = await SocialPost.find({ status: 'failed', updatedAt: { $gte: new Date(+ctx.now - 2 * 36e5) } }).select('slotKey error format').lean();
+        // Each failure is reported once, not on every check.
+        const failed = await SocialPost.find({ status: 'failed', updatedAt: { $gte: new Date(+ctx.now - 2 * 36e5) }, failAlertedAt: null }).select('slotKey error format').lean();
+        if (failed.length) await SocialPost.updateMany({ _id: { $in: failed.map((f) => f._id) } }, { $set: { failAlertedAt: new Date() } });
         for (const f of failed) ctx.log('alert', `A post didn't go out (${f.format}, ${f.slotKey.replace('social:', '')}): ${String(f.error || '').slice(0, 140)}`);
         const upcoming = await SocialPost.countDocuments({ status: 'draft', scheduledFor: { $gte: ctx.now, $lte: soon } });
         return { summary: `Schedule checked: ${upcoming} posts ready for the next 30 h${broken.length ? `, ${broken.length} redrawn` : ''}${failed.length ? `, ${failed.length} failed` : ''}` };

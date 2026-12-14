@@ -54,6 +54,7 @@ const socialPostSchema = new mongoose.Schema({
     comments: Number,
     checkedAt: Date,
   },
+  failAlertedAt: Date,          // Ada reported this failure (once)
   captionBy: String,            // 'ada' when Ada wrote it
   vetted: { by: String, ok: Boolean, why: String, at: Date }, // Funmi's sign-off
   // Reactions / comments / shares, read back from Facebook after posting.
