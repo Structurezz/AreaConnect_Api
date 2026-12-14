@@ -20,6 +20,7 @@ const AppConfig = require('../../models/AppConfig');
 const { think, investigate, isAiConfigured, COMPANY } = require('./brain');
 const M = require('./metrics');
 const { isGenericEmail } = require('../../utils/emailQuality');
+const { closest } = require('./similar');
 
 const DAY = 864e5;
 const SITE = 'https://area-connector.com';
@@ -51,7 +52,8 @@ async function sendPersonal(msg) {
 const ada = {
   key: 'ada', name: 'Ada', role: 'Social media manager', color: '#ec4899',
   expertise: `How you work: you think in hooks, not features. The first second of a Reel and the first line of a caption decide everything. You know Lagos estate life (gate wahala, unknown visitors, levy defaulters, WhatsApp group chaos, generator and security levies) and turn it into relatable, specific moments. You judge posts by saves, shares and comments, not likes; you double down on formats that get them and drop the ones that don't. Every post has one clear next step (link in bio → free trial or demo). You watch what works for proptech and Nigerian B2B brands, and you never post anything generic that could be from any company.`,
-  mission: 'Keeps Instagram posting every day, a mix of Reels, pictures and blog posts, and fixes anything that breaks.',
+  mission: 'Runs Instagram and Facebook: posts every day (Reels, pictures, the blog), joins what Nigeria is talking about, answers comments and flags people who could buy.',
+  autopilotable: true,
   jobs: [
     {
       key: 'social-watch', title: 'Check the social schedule', every: 30,
@@ -92,22 +94,22 @@ const ada = {
             ctx.log('note', `${d}: only ${reels} Reel${reels === 1 ? '' : 's'} planned, so the ${r.slotTime} ${r.format} post is now a Reel`);
           }
         }
-        return { summary: switched ? `Switched ${switched} pictures to Reels so every day has at least two` : `Next two days are well mixed (${Object.keys(days).length} days checked)` };
+        const removed = await require('./ada').dedupeDrafts(ctx);
+        return { summary: `${switched ? `Switched ${switched} pictures to Reels so every day has at least two` : `Next two days are well mixed (${Object.keys(days).length} days checked)`}${removed ? `; removed ${removed} repeated drafts` : ''}` };
       },
     },
     {
       key: 'social-post', title: 'Make an extra social post', assignable: true,
-      inputs: 'format (feature|sector|tip|fun|article), topic (optional key), postAs (image|video)',
-      async run(ctx, input = {}) {
-        const P = require('../social/publisher');
-        const format = P.FORMATS.includes(input.format) ? input.format : 'feature';
-        const r = await P.composePost({ format, topic: input.topic || undefined });
-        const mongoose = require('mongoose');
-        const id = new mongoose.Types.ObjectId();
-        const row = await SocialPost.create({ _id: id, slotKey: `social:manual:${id}`, status: 'draft', postAs: input.postAs === 'video' ? 'video' : 'image', editedBy: 'Ada (AI team)', ...P.fieldsFrom(r) });
-        P.renderLater(row);
-        return { summary: `Drafted an extra ${row.postAs === 'video' ? 'Reel' : 'picture'} (${format}${r.topic ? `: ${r.topic}` : ''}) in Social posts → One-off drafts, ready for you to post`, result: { post: String(row._id) } };
-      },
+      inputs: 'format (feature|sector|tip|fun|article), topic (optional), postAs (image|video)',
+      run: (ctx, input) => require('./ada').socialPost(ctx, input),
+    },
+    {
+      key: 'trend-post', title: 'Join what Nigeria is talking about today', at: ['11:30', '17:30'], assignable: true, inputs: 'none',
+      run: (ctx) => require('./ada').trendPost(ctx),
+    },
+    {
+      key: 'community', title: 'Answer comments on our posts', every: 20,
+      run: (ctx) => require('./ada').community(ctx),
     },
   ],
 };
@@ -145,8 +147,10 @@ const tunde = {
         const runs = await AgentTask.countDocuments({ agent: 'tunde', job: 'prospects', status: 'done' });
         const channel = LAGOS_CHANNELS[runs % LAGOS_CHANNELS.length];
         const area = LAGOS_AREAS[Math.floor(runs / LAGOS_CHANNELS.length) % LAGOS_AREAS.length];
-        const focus = input.states || input.types || input.keywords ? {} : { states: ['Lagos'], types: channel.types, roles: channel.roles, keywords: `${channel.keywords} ${area}` };
-        const r = await findProspects({ count: 15, statesPerRun: 1, ...focus, ...input });
+        const focus = input.types || input.keywords ? {} : { types: channel.types, roles: channel.roles, keywords: `${channel.keywords} ${area}` };
+        // THE PLAN is Lagos: other states asked for (by a standup, Bayo or a
+        // sub-agent) are ignored.
+        const r = await findProspects({ count: 15, ...focus, ...input, states: ['Lagos'], zones: [], statesPerRun: 1 });
         if (r.added) ctx.log('insight', `Found ${r.added} new decision-makers in ${r.searched.join(', ')}: ${r.data.slice(0, 4).map((p) => `${p.name} (${p.company})`).join(', ')}${r.added > 4 ? '…' : ''}`);
         return { summary: r.added ? `Found ${r.added} new prospects in ${r.searched.join(', ')}` : `Searched ${r.searched.join(', ')}: nothing new this time`, result: { added: r.added, searched: r.searched } };
       },
@@ -347,6 +351,16 @@ Return ONLY JSON: [{"title": string (sentence case, contains the search phrase),
 async function writeFromPlan(ctx, idea) {
   const { writeArticle } = require('../blogWriter');
   let plan = await getCfg(PLAN_KEY, []);
+  // Never a variation of something already on the blog: drop planned ideas
+  // that are, and refuse an asked-for title that is.
+  const titles = (await Article.find({}).sort({ publishedAt: -1 }).limit(150).select('title').lean()).map((a) => a.title);
+  if (idea?.title) {
+    const dup = closest(idea.title, titles, 0.6);
+    if (dup) return { summary: `Skipped: “${idea.title}” is too close to “${dup.text}”, already on the blog` };
+  }
+  const before = plan.length;
+  plan = plan.filter((p) => !closest(p.title, titles, 0.6));
+  if (plan.length !== before) await setCfg(PLAN_KEY, plan);
   const pick = idea || plan[0] || null;
   const a = await writeArticle(pick ? [pick.category || 'Guide', pick.title, pick.sector || 'estate'] : undefined);
   if (!idea && pick) await setCfg(PLAN_KEY, plan.slice(1));
@@ -482,6 +496,7 @@ const SUB_JOBS = {
   },
   kemi: { 'seo-plan': (f) => ({ focus: f }) },
   ada: {
+    'trend-post': () => ({}),
     'social-post': (f) => ({
       format: /tip/i.test(f) ? 'tip' : /fun|question|poll/i.test(f) ? 'fun' : /estate|solution|sector/i.test(f) ? 'sector' : 'feature',
       ...(/estate|solution|sector/i.test(f) ? { topic: 'estate' } : {}),
@@ -503,6 +518,7 @@ function assignableList() {
 
 // Turn AI-proposed moves into tasks, keeping only real agents and jobs, and
 // never queueing a job that's already waiting to run.
+const HANDOFF_CAP = { 'social-post': 2, 'trend-post': 1, 'write-article': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
 async function handoffs(ctx, moves, from) {
   const made = [];
   for (const mv of (Array.isArray(moves) ? moves : []).slice(0, 6)) {
@@ -510,6 +526,11 @@ async function handoffs(ctx, moves, from) {
     if (!job?.assignable || !mv.title) continue;
     if (made.some((x) => x.agent === mv.agent && x.job === mv.job)) continue;
     if (await AgentTask.exists({ agent: mv.agent, job: mv.job, status: 'queued', sub: null })) continue;
+    // Several standups, calls and plans in a day mustn't pile up the same
+    // work: a cap per job per 20 h, and nothing close to what was just done.
+    const recent = await AgentTask.find({ agent: mv.agent, job: mv.job, sub: null, source: { $ne: 'schedule' }, createdAt: { $gte: new Date(Date.now() - 20 * 36e5) }, status: { $nin: ['failed', 'rejected', 'skipped'] } }).select('title').lean();
+    if (recent.length >= (HANDOFF_CAP[mv.job] ?? 2)) continue;
+    if (closest(`${mv.title} ${JSON.stringify(mv.input || {})}`, recent.map((r) => r.title), 0.6)) continue;
     const t = await ctx.handoff(mv.agent, mv.job, String(mv.title).slice(0, 200), mv.input && typeof mv.input === 'object' ? mv.input : {}, from);
     made.push({ agent: mv.agent, job: mv.job, title: t.title, task: t._id });
   }

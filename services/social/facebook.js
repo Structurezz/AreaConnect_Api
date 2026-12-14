@@ -99,6 +99,10 @@ async function graphGet(path, fields) {
   return graphFetch(`${GRAPH}/${path}?fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(await pageToken())}`);
 }
 
+async function graphPost(path, params) {
+  return graphFetch(`${GRAPH}/${path}`, { method: 'POST', body: new URLSearchParams({ ...params, access_token: await pageToken() }) });
+}
+
 async function pageFollowers() {
   const res = await graphGet(await postingPage(), 'followers_count,fan_count');
   return res.followers_count ?? res.fan_count ?? null;
@@ -132,4 +136,4 @@ async function checkFacebookConnection() {
   return { page, managedPages: accounts?.data || [], scopes: debug?.data?.scopes || [] };
 }
 
-module.exports = { isFacebookConfigured, publishPhoto, publishReel, updatePostMessage, pageFollowers, postEngagement, checkFacebookConnection };
+module.exports = { isFacebookConfigured, publishPhoto, publishReel, updatePostMessage, pageFollowers, postEngagement, checkFacebookConnection, graphGet, graphPost, postingPage };

@@ -87,6 +87,30 @@ Return ONLY JSON: {"verdicts": [{"n": number, "ok": boolean, "why": string (shor
   return { pass, hold, notes, key };
 }
 
+// ── Public words: captions and comment replies ──────────────────────
+// { ok, why }. Rules first; the full check also asks Gemini (claims, tone,
+// taste). fast: rules only, for comment replies where Ada's prompt already
+// carries the rules.
+const LINK_RE = /https?:\/\/(?!(www\.)?area-connector\.com)\S+/i;
+const PRICE_RE = /₦\s?\d|\bN\d{2,}|naira|\d+\s?%\s?(off|discount)|discount|promo code/i;
+async function reviewPublic(text, kind = 'post', { fast = false } = {}) {
+  const t = String(text || '').trim();
+  if (!t) return { ok: false, why: 'Nothing written' };
+  if (PLACEHOLDER_RE.test(t)) return { ok: false, why: 'Has a placeholder left in it' };
+  if (LINK_RE.test(t)) return { ok: false, why: 'Links somewhere other than area-connector.com' };
+  if (kind === 'reply' && PRICE_RE.test(t)) return { ok: false, why: 'Mentions prices or discounts: you should answer that' };
+  if (kind === 'reply' && words(t) > 70) return { ok: false, why: 'Too long for a comment reply' };
+  if (fast || !isAiConfigured()) return { ok: true };
+  const res = await think(`${COMPANY}
+
+You are Funmi, AreaConnector's quality lead. This ${kind === 'reply' ? 'reply to a comment' : 'social media caption'} is about to go public. Hold it ONLY for a real problem: a claim not supported by the product facts (features, prices, customers, numbers), anything insensitive (tragedy, politics, religion, tribe), mocking people, a promise we can't keep, or an embarrassing error. Style is fine.
+
+"""${t.slice(0, 2500)}"""
+
+Return ONLY JSON: {"ok": boolean, "why": string (short, only when not ok)}`, { temperature: 0.1, timeoutMs: 25_000, thinking: 256 }).catch(() => null);
+  return res && res.ok === false ? { ok: false, why: String(res.why || 'Funmi wants you to read it').slice(0, 200) } : { ok: true };
+}
+
 // ── Jobs ────────────────────────────────────────────────────────────
 async function sweep(ctx) {
   const since = new Date(+ctx.now - 65 * 6e4);
@@ -175,4 +199,4 @@ const funmi = {
   ],
 };
 
-module.exports = { funmi, reviewEmails, listKey, itemKey };
+module.exports = { funmi, reviewEmails, reviewPublic, listKey, itemKey };

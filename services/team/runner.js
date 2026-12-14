@@ -22,7 +22,7 @@ const M = require('./metrics');
 const TZ = 'Africa/Lagos';
 const SETTINGS_KEY = 'team.settings';
 // ignoreEmails: our own addresses, so the team never emails us as a customer.
-const DEFAULTS = { autopilot: { tunde: true, ngozi: true }, paused: {}, reportTo: [], ignoreEmails: ['orizu1996@gmail.com', 'michael@greenerbooks.co.uk', 'michael@area-connector.com'] };
+const DEFAULTS = { autopilot: { tunde: true, ngozi: true, ada: true }, paused: {}, reportTo: [], ignoreEmails: ['orizu1996@gmail.com', 'michael@greenerbooks.co.uk', 'michael@area-connector.com'] };
 
 const isEnabled = () => process.env.TEAM_ENABLED !== 'off' && process.env.NODE_ENV !== 'test';
 

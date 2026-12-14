@@ -165,5 +165,5 @@ const publishInstagramReel = ({ videoUrl, coverUrl, caption }) => publishContain
 
 module.exports = {
   isInstagramEnabled, refreshInstagramToken, checkInstagramConnection, publicMediaUrl, verifyMediaSig, toJpeg,
-  instagramCaption, publishInstagramPhoto, publishInstagramReel,
+  instagramCaption, publishInstagramPhoto, publishInstagramReel, igGet, igPost, instagramUserId,
 };

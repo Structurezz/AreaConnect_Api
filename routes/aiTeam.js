@@ -300,6 +300,39 @@ router.post('/meetings/:kind', async (req, res) => {
   } catch (err) { fail(res, err); }
 });
 
+// ── Comments on our posts (Ada answers them; touchy ones wait here) ───
+const SocialComment = require('../models/SocialComment');
+router.get('/comments', async (req, res) => {
+  try {
+    const q = req.query.status ? { status: req.query.status } : {};
+    const [items, counts] = await Promise.all([
+      SocialComment.find(q).sort({ createdAt: -1 }).limit(Math.min(200, Number(req.query.limit) || 100)).lean(),
+      SocialComment.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
+    ]);
+    res.set('Cache-Control', 'no-store').json({ items, counts: Object.fromEntries(counts.map((c) => [c._id, c.n])) });
+  } catch (err) { fail(res, err); }
+});
+router.post('/comments/:id/reply', async (req, res) => {
+  try {
+    const doc = await SocialComment.findById(req.params.id);
+    if (!doc) return res.status(404).json({ message: 'Not found' });
+    if (doc.status === 'replied') return res.status(409).json({ message: 'Already answered' });
+    const text = String(req.body?.text || doc.reply || '').trim().slice(0, 600);
+    if (!text) return res.status(400).json({ message: 'Write a reply' });
+    await require('../services/social/community').replyTo(doc, text, who(req));
+    if (doc.status === 'failed') return res.status(502).json({ message: doc.why, comment: doc });
+    await R.log('ada', 'done', `You answered ${doc.from} on ${doc.platform}`);
+    res.json({ comment: doc });
+  } catch (err) { fail(res, err); }
+});
+router.post('/comments/:id/skip', async (req, res) => {
+  try {
+    const doc = await SocialComment.findByIdAndUpdate(req.params.id, { $set: { status: 'skipped', why: `Skipped by ${who(req)}` } }, { new: true });
+    if (!doc) return res.status(404).json({ message: 'Not found' });
+    res.json({ comment: doc });
+  } catch (err) { fail(res, err); }
+});
+
 // ── Team memory: what the team has learned and agreed ───────────────
 router.get('/memory', async (req, res) => {
   try { res.set('Cache-Control', 'no-store').json({ items: await require('../services/team/brain').getMemory() }); } catch (err) { fail(res, err); }
