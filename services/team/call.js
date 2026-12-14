@@ -177,9 +177,9 @@ Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "k
     call.agenda = (Array.isArray(r?.agenda) ? r.agenda : []).filter((x) => x?.title).slice(0, 4).map((x) => ({ title: String(x.title).slice(0, 200), owner: crew.includes(x.owner) ? x.owner : chair }));
     if (!call.agenda.length) call.agenda.push({ title: 'What Michael raised', owner: chair });
   }
-  if (at >= 0 && r?.itemDone) call.agenda[at].done = true;
+  if (at >= 0 && r?.itemDone && call.agenda[at]) call.agenda[at].done = true;
   const d = r?.decision;
-  if (d?.summary) call.decisions.push({ topic: at >= 0 ? items[at].title : 'Meeting', summary: String(d.summary).slice(0, 400), why: String(d.why || '').slice(0, 400), owner: byKey[d.owner] ? d.owner : '', metric: String(d.metric || '').slice(0, 200), deadline: String(d.deadline || '').slice(0, 80) });
+  if (d?.summary) call.decisions.push({ topic: call.agenda[at]?.title || 'Meeting', summary: String(d.summary).slice(0, 400), why: String(d.why || '').slice(0, 400), owner: byKey[d.owner] ? d.owner : '', metric: String(d.metric || '').slice(0, 200), deadline: String(d.deadline || '').slice(0, 80) });
   // The chair puts people to work: agreed tasks are logged and start now.
   const started = await logAgreed(call, cleanActions(r?.actions, chair), team);
   await call.save();
