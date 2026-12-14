@@ -19,12 +19,26 @@ const campaignController = require('./campaignController');
 const emailService = require('../services/emailService');
 const { managerQuery } = require('../utils/managers');
 
+// The apps (admin., manager., areamates. on area-connector.com) call the API
+// on another site, so a 'strict' cookie was never sent with a refresh: every
+// session died when the 15-minute access token ran out. The cookie is now
+// cross-site, and the refresh token also comes back in the response body so
+// apps can keep it themselves (browsers that block third-party cookies).
 const COOKIE_OPTS = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
-  sameSite: 'strict',
-  maxAge: 7 * 24 * 60 * 60 * 1000,
+  sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+  maxAge: 30 * 24 * 60 * 60 * 1000,
 };
+
+// One refresh token per signed-in browser or device, so signing in on a
+// phone doesn't sign you out on the laptop. Keeps the newest 10.
+function addSession(user, token) {
+  user.refreshToken = token;
+  user.refreshTokens = [...(user.refreshTokens || []).filter((t) => t !== token), token].slice(-10);
+}
+const hasSession = (user, token) => Boolean(token) && (user.refreshToken === token || (user.refreshTokens || []).includes(token));
+const tokenFrom = (req) => req.body?.refreshToken || req.cookies?.refreshToken;
 
 async function notifyManagersOfWaitingGuard(user, estate) {
   const { sendToUser } = require('../services/pushService');
@@ -76,7 +90,7 @@ exports.register = async (req, res) => {
       user.managedEstates = [estate._id];
       const accessToken = generateAccessToken(user._id, user.role, estate._id);
       const refreshToken = generateRefreshToken(user._id);
-      user.refreshToken = refreshToken;
+      addSession(user, refreshToken);
       await user.save();
 
       // Start 14-day trial on the chosen plan (fall back through growth → starter → any active plan)
@@ -106,7 +120,7 @@ exports.register = async (req, res) => {
       return res.status(201).json({
         success: true,
         message: 'Registration successful',
-        data: { user: user.toSafeObject(), accessToken, estate },
+        data: { user: user.toSafeObject(), accessToken, refreshToken, estate },
       });
     }
 
@@ -165,7 +179,7 @@ exports.register = async (req, res) => {
 
     const accessToken = generateAccessToken(user._id, user.role, user.estateId);
     const refreshToken = generateRefreshToken(user._id);
-    user.refreshToken = refreshToken;
+    addSession(user, refreshToken);
     await user.save();
 
     res.cookie('refreshToken', refreshToken, COOKIE_OPTS);
@@ -173,7 +187,7 @@ exports.register = async (req, res) => {
     return res.status(201).json({
       success: true,
       message: 'Registration successful',
-      data: { user: user.toSafeObject(), accessToken, estate: estateData },
+      data: { user: user.toSafeObject(), accessToken, refreshToken, estate: estateData },
     });
   } catch (err) {
     console.error(err);
@@ -207,7 +221,7 @@ exports.login = async (req, res) => {
     const accessToken = generateAccessToken(user._id, user.role, user.estateId);
     const refreshToken = generateRefreshToken(user._id);
 
-    user.refreshToken = refreshToken;
+    addSession(user, refreshToken);
     user.lastSeen = new Date();
     await user.save();
 
@@ -226,7 +240,7 @@ exports.login = async (req, res) => {
     return res.json({
       success: true,
       message: 'Login successful',
-      data: { user: populatedUser.toSafeObject(), accessToken, estate: estateData },
+      data: { user: populatedUser.toSafeObject(), accessToken, refreshToken, estate: estateData },
     });
   } catch (err) {
     console.error(err);
@@ -236,7 +250,7 @@ exports.login = async (req, res) => {
 
 exports.refresh = async (req, res) => {
   try {
-    const token = req.cookies.refreshToken;
+    const token = tokenFrom(req);
     if (!token) {
       return res.status(401).json({ success: false, message: 'No refresh token' });
     }
@@ -244,7 +258,7 @@ exports.refresh = async (req, res) => {
     const decoded = verifyRefreshToken(token);
     const user = await User.findById(decoded.userId);
 
-    if (!user || user.refreshToken !== token) {
+    if (!user || !hasSession(user, token)) {
       return res.status(401).json({ success: false, message: 'Invalid refresh token' });
     }
     const stay = user.role === 'resident' && stayBlock(user);
@@ -262,9 +276,10 @@ exports.refresh = async (req, res) => {
 
 exports.logout = async (req, res) => {
   try {
-    const token = req.cookies.refreshToken;
+    const token = tokenFrom(req);
     if (token) {
-      await User.findOneAndUpdate({ refreshToken: token }, { refreshToken: null });
+      await User.updateOne({ refreshTokens: token }, { $pull: { refreshTokens: token } });
+      await User.updateOne({ refreshToken: token }, { $set: { refreshToken: null } });
     }
     res.clearCookie('refreshToken');
     return res.json({ success: true, message: 'Logged out' });
@@ -398,6 +413,7 @@ exports.changePassword = async (req, res) => {
     user.mustChangePassword = false;
     // Invalidate any outstanding refresh tokens — force relogin on other devices
     user.refreshToken = null;
+    user.refreshTokens = [];
     await user.save();
     res.clearCookie('refreshToken');
 
@@ -540,6 +556,7 @@ exports.approvePasswordReset = async (req, res) => {
     user.passwordHash = await bcrypt.hash(tempPassword, 12);
     user.mustChangePassword = true;
     user.refreshToken = null;
+    user.refreshTokens = [];
     await user.save();
 
     request.status = 'approved';
@@ -646,6 +663,7 @@ exports.adminApprovePasswordReset = async (req, res) => {
     user.passwordHash = await bcrypt.hash(tempPassword, 12);
     user.mustChangePassword = true;
     user.refreshToken = null;
+    user.refreshTokens = [];
     await user.save();
 
     request.status = 'approved';

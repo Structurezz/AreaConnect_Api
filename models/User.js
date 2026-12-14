@@ -74,6 +74,7 @@ const userSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
   isDiscoverable: { type: Boolean, default: true },
   refreshToken: { type: String, default: null },
+  refreshTokens: { type: [String], default: [] }, // one per signed-in browser / device (max 10)
   lastSeen: { type: Date, default: Date.now },
   walletBalance: { type: Number, default: 0 },
   // Prepaid credits for resident-to-resident calls (bought from AreaConnector).
@@ -113,6 +114,7 @@ userSchema.methods.toSafeObject = function () {
   const obj = this.toObject();
   delete obj.passwordHash;
   delete obj.refreshToken;
+  delete obj.refreshTokens;
   return obj;
 };
 

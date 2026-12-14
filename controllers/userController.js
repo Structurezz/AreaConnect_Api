@@ -115,6 +115,7 @@ exports.adminResetPassword = async (req, res) => {
     user.passwordHash = await bcrypt.hash(tempPassword, 12);
     user.mustChangePassword = true;
     user.refreshToken = null;
+    user.refreshTokens = [];
     await user.save();
 
     // Email the user via the existing invite template so they get the temp pw.
