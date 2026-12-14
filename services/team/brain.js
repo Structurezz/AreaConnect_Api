@@ -31,12 +31,12 @@ const parseJson = (raw) => {
 };
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini took too long')), ms))]);
 
-async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false, smart = false } = {}) {
+async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false, smart = false, thinking } = {}) {
   const run = async (modelName, ms) => {
     const model = getClient().getGenerativeModel({
       model: modelName,
       ...(search ? { tools: [{ googleSearch: {} }] } : {}),
-      generationConfig: search ? { temperature } : { responseMimeType: 'application/json', temperature },
+      generationConfig: { ...(search ? { temperature } : { responseMimeType: 'application/json', temperature }), ...(thinking != null ? { thinkingConfig: { thinkingBudget: thinking } } : {}) },
     });
     let lastErr;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -58,14 +58,14 @@ async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = f
 
 // Look things up, then answer: up to `rounds` rounds of tool calls before the
 // final JSON. Returns { answer, lookups: [{ name, args }] }.
-async function investigate(prompt, { temperature = 0.5, timeoutMs = 100_000, rounds = 4, smart = true } = {}) {
+async function investigate(prompt, { temperature = 0.5, timeoutMs = 100_000, rounds = 4, smart = true, thinking } = {}) {
   const T = require('./tools');
   const started = Date.now();
   const attempt = async (modelName) => {
     const model = getClient().getGenerativeModel({
       model: modelName,
       tools: [{ functionDeclarations: T.declarations() }],
-      generationConfig: { temperature },
+      generationConfig: { temperature, ...(thinking != null ? { thinkingConfig: { thinkingBudget: thinking } } : {}) },
     });
     // History kept by hand: this SDK sends tool results as role "function",
     // which the API no longer accepts; they go back as a "user" turn.
