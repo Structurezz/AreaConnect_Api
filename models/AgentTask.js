@@ -14,6 +14,7 @@ const agentTaskSchema = new mongoose.Schema({
   // A scheduled run's window ("tunde:prospects:2026-12-13T10"): unique, so a
   // job runs once per window even with several server instances.
   runKey:  { type: String, unique: true, sparse: true },
+  call:    { type: mongoose.Schema.Types.ObjectId, ref: 'TeamCall', index: true }, // agreed on this call
   source:  { type: String, enum: ['schedule', 'standup', 'admin', 'agent'], default: 'schedule' },
   status:  { type: String, enum: ['queued', 'running', 'done', 'failed', 'needs_approval', 'approved', 'rejected', 'skipped'], default: 'queued', index: true },
   input:   { type: mongoose.Schema.Types.Mixed, default: {} },

@@ -16,7 +16,7 @@ const AgentTask = require('../../models/AgentTask');
 const AgentActivity = require('../../models/AgentActivity');
 const SubAgent = require('../../models/SubAgent');
 const AppConfig = require('../../models/AppConfig');
-const { AGENTS, byKey, findJob } = require('./agents');
+const { AGENTS, byKey, findJob, assignableList, handoffs } = require('./agents');
 const M = require('./metrics');
 
 const TZ = 'Africa/Lagos';
@@ -141,6 +141,8 @@ async function runTask(task) {
   } finally {
     busy.delete(lane);
     emit('task', { phase: 'end', task: { _id: task._id, agent: task.agent, sub: task.sub, subName: task.subName, title: task.title, status: task.status, summary: task.summary } });
+    if (task.source !== 'schedule' && ['done', 'failed'].includes(task.status)) reportToBayo(task).catch(() => {});
+    if (task.call) await callFollowUp(task.call);
     if (task.sub) {
       await SubAgent.updateOne({ _id: task.sub }, { $inc: { 'stats.runs': 1 }, $set: { 'stats.lastRunAt': new Date(), 'stats.lastSummary': task.summary || '', 'stats.lastError': task.status === 'failed' ? task.error : '' } }).catch(() => {});
     }
@@ -213,12 +215,56 @@ async function releaseWaiting() {
   }
 }
 
+// A teammate finishes agreed work and tells Bayo; Bayo decides the next
+// move on the spot (0–2 follow-on tasks, no busywork). Follow-ons of
+// follow-ons stop at depth 2 so the team can't chase its own tail.
+async function reportToBayo(task) {
+  const who = byKey[task.agent]?.name || task.agent;
+  const text = task.status === 'done' ? `Bayo, I'm done: ${task.title}${task.summary ? `. ${task.summary}` : ''}` : `Bayo, I couldn't finish: ${task.title} (${task.error || 'failed'})`;
+  emit('agent-done', { agent: task.agent, name: who, text, ok: task.status === 'done', task: String(task._id) });
+  if (task.agent === 'bayo' || settings.paused?.bayo) return;
+  const depth = Number(task.input?.depth) || 0;
+  if (depth >= 2) return;
+  await log(task.agent, 'handoff', text, { task: task._id });
+  const { think, isAiConfigured, COMPANY } = require('./brain');
+  if (!isAiConfigured()) return;
+  try {
+    const open = await AgentTask.find({ source: { $ne: 'schedule' }, status: { $in: ['queued', 'running', 'needs_approval'] } }).select('agent title').limit(30).lean();
+    const r = await think(`${COMPANY}
+
+You are Bayo, growth lead. ${byKey.bayo.expertise}
+
+${who} just told you: "${text}"
+${task.result?.report ? `Their work:\n${String(task.result.report).slice(0, 1800)}\n` : ''}
+Live numbers:
+${M.brief(await metrics())}
+
+Already on the team's plate: ${open.map((t) => `${byKey[t.agent]?.name}: ${t.title}`).join(' | ') || 'nothing'}
+
+Decide the next move that builds on this and gets paying Lagos estates sooner: 0–2 follow-on tasks, only from these jobs, never a repeat of what's already on the plate. If nothing would move the numbers, give none.
+${assignableList()}
+
+Return ONLY JSON: {"say": string (one line from you to the team: what happens next and why), "actions": [{"agent": string, "job": string, "title": string, "input": object}]}`, { temperature: 0.5, smart: true, timeoutMs: 60_000 });
+    const moves = (Array.isArray(r?.actions) ? r.actions : []).slice(0, 2).map((m) => ({ ...m, input: { ...(m.input && typeof m.input === 'object' ? m.input : {}), depth: depth + 1, ...(m.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
+    const made = await handoffs({ handoff: (a, j, t, i) => handoff(a, j, t, i, 'bayo') }, moves, 'bayo');
+    if (task.call && made.length) await AgentTask.updateMany({ _id: { $in: made.map((m) => m.task) } }, { $set: { call: task.call } });
+    if (r?.say) await log('bayo', 'insight', `${made.length ? '' : 'Noted, nothing more needed. '}${r.say}`.slice(0, 600), { task: task._id });
+  } catch (err) {
+    console.error('[team] Bayo couldn\'t plan the next move:', err.message);
+  }
+}
+
+// The last task agreed on a meeting has finished: the chair reports back.
+async function callFollowUp(callId) {
+  await require('./call').reportIfDone(callId, { log, handoff, emit, settings }).catch((err) => console.error('[team] call follow-up failed:', err.message));
+}
+
 // The admin said yes (or no) to a waiting task.
 async function decide(id, yes, who) {
   await loadSettings();
   const task = await AgentTask.findOneAndUpdate({ _id: id, status: 'needs_approval' }, { $set: { status: yes ? 'approved' : 'rejected', decidedBy: who } }, { new: true });
   if (!task) throw Object.assign(new Error('That task is no longer waiting for approval'), { status: 409 });
-  if (!yes) { await log(task.agent, 'note', `You turned down: ${task.summary || task.title}`, { task: task._id }); return task; }
+  if (!yes) { await log(task.agent, 'note', `You turned down: ${task.summary || task.title}`, { task: task._id }); if (task.call) await callFollowUp(task.call); return task; }
   const job = findJob(task.agent, task.job);
   busy.add(task.agent);
   try {
@@ -233,6 +279,7 @@ async function decide(id, yes, who) {
   } finally {
     busy.delete(task.agent);
   }
+  if (task.call) await callFollowUp(task.call);
   return task;
 }
 
@@ -344,6 +391,15 @@ async function recoverStale() {
   // Tasks left "running" by a restart.
   const n = await AgentTask.updateMany({ status: 'running', startedAt: { $lt: new Date(Date.now() - 30 * 6e4) } }, { $set: { status: 'failed', error: 'Interrupted by a server restart', finishedAt: new Date() } });
   if (n.modifiedCount) console.log(`[team] ${n.modifiedCount} interrupted task(s) marked failed`);
+  // A batch cut off mid-send by a restart: close it with what really went
+  // out. Anyone not emailed is still "new" and the next run picks them up.
+  for (const t of await AgentTask.find({ status: 'approved', updatedAt: { $lt: new Date(Date.now() - 20 * 6e4) } })) {
+    const ids = (t.input?.prospects || t.input?.emails || []).map((e) => e.id).filter(Boolean);
+    const sent = ids.length && t.job === 'outreach' ? await require('../../models/Prospect').countDocuments({ _id: { $in: ids }, emailSentAt: { $gte: t.createdAt } })
+      : ids.length && t.job === 'follow-up' ? await require('../../models/Prospect').countDocuments({ _id: { $in: ids }, followedUpAt: { $gte: t.createdAt } }) : 0;
+    Object.assign(t, { status: 'done', summary: `${t.summary || t.title} → sent ${sent} of ${ids.length} before a server restart; the rest go in the next run`, finishedAt: new Date() });
+    await t.save();
+  }
 }
 
 function startTeam() {

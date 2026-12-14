@@ -8,7 +8,7 @@ const agentReportSchema = new mongoose.Schema({
   headline: String,                                      // the one thing to know
   metrics: { type: mongoose.Schema.Types.Mixed },        // snapshot (metrics.js)
   // morning: one section per agent
-  sections: [{ agent: String, did: [String], plan: [String], numbers: [String], blockers: [String] }],
+  sections: [{ agent: String, did: [String], plan: [String], numbers: [String], blockers: [String], agreedDone: [String], agreedOpen: [String] }],
   // standup: who said what, and what was agreed
   transcript: [{ agent: String, text: String }],
   actions: [{ agent: String, job: String, title: String, task: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentTask' } }],

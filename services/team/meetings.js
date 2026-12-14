@@ -24,9 +24,10 @@ const MEETINGS = [{ kind: 'morning', at: '07:00' }, { kind: 'standup', at: '09:0
 // What each agent did in the last 24 h, from tasks and the feed.
 async function lastDay(now) {
   const since = new Date(+now - DAY);
-  const [tasks, feed] = await Promise.all([
+  const [tasks, feed, openAgreed] = await Promise.all([
     AgentTask.find({ $or: [{ finishedAt: { $gte: since } }, { status: 'needs_approval' }] }).sort({ finishedAt: -1 }).limit(300).lean(),
     AgentActivity.find({ at: { $gte: since }, kind: { $in: ['insight', 'alert', 'error', 'handoff'] } }).sort({ at: -1 }).limit(150).lean(),
+    AgentTask.find({ source: { $ne: 'schedule' }, status: { $in: ['queued', 'running', 'needs_approval', 'approved'] } }).sort({ createdAt: 1 }).limit(100).lean(),
   ]);
   const out = {};
   for (const a of AGENTS) {
@@ -45,6 +46,9 @@ async function lastDay(now) {
       done: done.map((t) => t.summary).filter(Boolean).slice(0, 12),
       failed: mine.filter((t) => t.status === 'failed').map((t) => `${t.title}: ${t.error}`).slice(0, 5),
       waiting: mine.filter((t) => t.status === 'needs_approval').map((t) => t.summary).slice(0, 5),
+      // Tasks agreed with Michael (calls, his instructions, teammates).
+      agreed: mine.filter((x) => x.source !== 'schedule' && x.status === 'done').map((t) => `${t.title}: ${t.summary || 'done'}`).slice(0, 8),
+      open: openAgreed.filter((x) => x.agent === a.key).map((t) => `${t.title} (${t.status === 'needs_approval' ? 'waiting for your OK' : t.status})`).slice(0, 8),
       notes: feed.filter((f) => f.agent === a.key).map((f) => f.text).slice(0, 8),
       next: a.jobs.filter((j) => j.at).map((j) => `${j.title} at ${j.at.join(', ')}`).concat(a.jobs.filter((j) => j.every).map((j) => `${j.title} every ${j.every >= 60 ? `${j.every / 60} h` : `${j.every} min`}`)),
     };
@@ -58,6 +62,8 @@ const factsFor = (work) => AGENTS.map((a) => {
 Done in 24 h: ${w.done.join(' | ') || 'nothing finished'}
 Failed: ${w.failed.join(' | ') || 'none'}
 Waiting for Michael's approval: ${w.waiting.join(' | ') || 'none'}
+Tasks agreed with Michael finished in 24 h: ${w.agreed.join(' | ') || 'none'}
+Tasks agreed with Michael still open: ${w.open.join(' | ') || 'none'}
 Noticed: ${w.notes.join(' | ') || 'nothing'}
 Scheduled today: ${w.next.join('; ')}`;
 }).join('\n\n');
@@ -94,6 +100,8 @@ Return ONLY JSON: {"headline": string (the single most important thing, one sent
       plan: s?.plan?.length ? s.plan : w.next.slice(0, 3),
       numbers: s?.numbers || [],
       blockers: s?.blockers?.length ? s.blockers : [...w.failed.slice(0, 2), ...w.waiting.map((x) => `Waiting for your approval: ${x}`)].slice(0, 3),
+      agreedDone: w.agreed,
+      agreedOpen: w.open,
     };
   });
   const headline = r?.headline || `${m.site.visitors7} website visitors this week (${m.site.visitorsChange >= 0 ? '+' : ''}${m.site.visitorsChange}%), ${m.signups.estates7} new sign-ups, ${m.demos.upcoming} demos ahead.`;
@@ -107,11 +115,16 @@ Return ONLY JSON: {"headline": string (the single most important thing, one sent
   return report;
 }
 
+// Who the team reports to: settings.reportTo, else every super admin.
+async function recipients(settings) {
+  return settings?.reportTo?.length ? settings.reportTo
+    : (await User.find({ role: 'super_admin', isActive: { $ne: false } }).select('email').lean()).map((u) => u.email).filter(Boolean);
+}
+
 async function emailReport(report, team) {
   const { sendEmail, FROM } = require('../emailService');
   if (!process.env.RESEND_API_KEY) return;
-  const to = team.settings?.reportTo?.length ? team.settings.reportTo
-    : (await User.find({ role: 'super_admin', isActive: { $ne: false } }).select('email').lean()).map((u) => u.email).filter(Boolean);
+  const to = await recipients(team.settings);
   if (!to.length) return;
   const esc = (s) => String(s || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   const m = report.metrics || {};
@@ -123,6 +136,8 @@ async function emailReport(report, team) {
       <div style="font-weight:700;color:#0f172a">${a.name} <span style="font-weight:400;color:#64748b">· ${a.role}</span></div>
       ${s.did?.length ? `<div style="margin-top:8px;font-size:12px;font-weight:700;color:#64748b">DONE</div><ul style="margin:4px 0 0 18px;padding:0;font-size:14px">${list(s.did)}</ul>` : ''}
       ${s.plan?.length ? `<div style="margin-top:8px;font-size:12px;font-weight:700;color:#64748b">TODAY</div><ul style="margin:4px 0 0 18px;padding:0;font-size:14px">${list(s.plan)}</ul>` : ''}
+      ${s.agreedDone?.length ? `<div style="margin-top:8px;font-size:12px;font-weight:700;color:#067647">DONE FROM YOUR MEETINGS</div><ul style="margin:4px 0 0 18px;padding:0;font-size:14px">${list(s.agreedDone)}</ul>` : ''}
+      ${s.agreedOpen?.length ? `<div style="margin-top:8px;font-size:12px;font-weight:700;color:#175cd3">STILL OPEN FROM YOUR MEETINGS</div><ul style="margin:4px 0 0 18px;padding:0;font-size:14px">${list(s.agreedOpen)}</ul>` : ''}
       ${s.blockers?.length ? `<div style="margin-top:8px;font-size:12px;font-weight:700;color:#b42318">NEEDS YOU</div><ul style="margin:4px 0 0 18px;padding:0;font-size:14px">${list(s.blockers, '#b42318')}</ul>` : ''}
     </div>`;
   }).join('');
@@ -226,4 +241,4 @@ async function holdNow(kind, team) {
   return kind === 'morning' ? morning(now, lagosDay(now), team) : standup(now, lagosDay(now), team);
 }
 
-module.exports = { maybeHold, holdNow, lastDay, factsFor, instructions };
+module.exports = { maybeHold, holdNow, lastDay, factsFor, instructions, recipients };

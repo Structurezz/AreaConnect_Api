@@ -1,11 +1,13 @@
 const mongoose = require('mongoose');
 
-// A live standup call with the AI team (admin → AI team → Join the call):
+// A meeting Michael calls with the AI team (admin → AI team → Call):
 // Michael talks or types, the agents answer in turn (services/team/call.js).
-// Actions the team proposes start when Michael says so, or when the call ends.
+// Every task agreed on the call is logged straight away; when they are all
+// finished the chair reports back to Michael.
 const teamCallSchema = new mongoose.Schema({
   status: { type: String, enum: ['live', 'ended'], default: 'live', index: true },
   startedBy: String,
+  topic: String,                         // what Michael called the meeting about
   members: [String],                     // agents on the call (all of them by default)
   chair: String,                         // who runs the meeting (Bayo when he's on it)
   agenda: [{ title: String, owner: String, done: { type: Boolean, default: false } }],
@@ -28,6 +30,7 @@ const teamCallSchema = new mongoose.Schema({
     topic: String, summary: String, why: String, owner: String, metric: String, deadline: String,
     at: { type: Date, default: Date.now },
   }],
+  tasksReportedAt: Date,                 // when the chair told Michael every agreed task was done
   headline: String,                      // the wrap-up, one line
   ai: { type: Boolean, default: false },
   endedAt: Date,

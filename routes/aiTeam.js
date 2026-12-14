@@ -117,11 +117,14 @@ router.get('/departments/:key', async (req, res) => {
     const a = byKey[req.params.key];
     if (!a) return res.status(404).json({ message: 'Not found' });
     const [tasks, feed, subs] = await Promise.all([
-      AgentTask.find({ agent: a.key }).sort({ updatedAt: -1 }).limit(60).lean(),
+      AgentTask.find({ agent: a.key, source: 'schedule' }).sort({ updatedAt: -1 }).limit(40).lean(),
       AgentActivity.find({ agent: a.key }).sort({ at: -1 }).limit(60).lean(),
       SubAgent.find({ parent: a.key }).sort({ createdAt: 1 }).lean(),
     ]);
-    res.set('Cache-Control', 'no-store').json({ tasks, feed, subs });
+    // Tasks agreed with Michael (on a call, by him, or asked by a teammate).
+    const logged = await AgentTask.find({ agent: a.key, source: { $ne: 'schedule' }, createdAt: { $gte: new Date(Date.now() - 30 * 864e5) } })
+      .sort({ createdAt: -1 }).limit(80).populate('call', 'topic headline createdAt').lean();
+    res.set('Cache-Control', 'no-store').json({ tasks, logged, feed, subs });
   } catch (err) { fail(res, err); }
 });
 
@@ -352,7 +355,7 @@ router.delete('/memory/:index', async (req, res) => {
 // ── The live standup call ───────────────────────────────────────────
 const Call = require('../services/team/call');
 const TeamCall = require('../models/TeamCall');
-const teamCtx = () => ({ log: R.log, handoff: R.handoff });
+const teamCtx = () => ({ log: R.log, handoff: R.handoff, emit: R.emit, settings: R.getSettings() });
 
 router.get('/calls', async (req, res) => {
   try {
@@ -373,16 +376,16 @@ router.post('/calls', async (req, res) => {
     const all = AGENTS.map((a) => a.key);
     const members = Array.isArray(req.body?.members) && req.body.members.length ? all.filter((k) => req.body.members.includes(k)) : all;
     // Rejoin a call from the last hour with the same people.
-    const live = req.body?.fresh ? null : (await TeamCall.find({ status: 'live', createdAt: { $gte: new Date(Date.now() - 36e5) } }).sort({ createdAt: -1 }).limit(10))
+    const live = req.body?.fresh || req.body?.topic ? null : (await TeamCall.find({ status: 'live', createdAt: { $gte: new Date(Date.now() - 36e5) } }).sort({ createdAt: -1 }).limit(10))
       .find((c) => [...(c.members?.length ? c.members : all)].sort().join() === [...members].sort().join());
-    res.json({ call: live || await Call.start(who(req), members), rejoined: Boolean(live) });
+    res.json({ call: live || await Call.start(who(req), members, req.body?.topic), rejoined: Boolean(live) });
   } catch (err) { fail(res, err); }
 });
 router.post('/calls/:id/say', async (req, res) => {
   try {
     const text = String(req.body?.text || '').trim();
     if (!text) return res.status(400).json({ message: 'Say something' });
-    const out = await Call.reply(req.params.id, text, req.body?.to);
+    const out = await Call.reply(req.params.id, text, req.body?.to, teamCtx());
     res.json({ lines: out.lines, proposals: out.proposals, call: out.call });
   } catch (err) { fail(res, err); }
 });
@@ -404,7 +407,7 @@ router.post('/calls/transcribe', audioUpload.single('audio'), async (req, res) =
 });
 router.post('/calls/:id/debate', async (req, res) => {
   try {
-    const out = await Call.debate(req.params.id, req.body?.topic);
+    const out = await Call.debate(req.params.id, req.body?.topic, teamCtx());
     res.json({ lines: out.lines, decision: out.decision, proposals: out.proposals, call: out.call });
   } catch (err) { fail(res, err); }
 });

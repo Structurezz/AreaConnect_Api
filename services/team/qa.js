@@ -13,7 +13,7 @@ const Article = require('../../models/Article');
 const SocialPost = require('../../models/SocialPost');
 const Prospect = require('../../models/Prospect');
 const { think, investigate, isAiConfigured, COMPANY, remember } = require('./brain');
-const { isGenericEmail } = require('../../utils/emailQuality');
+const { isGenericEmail, canReceive } = require('../../utils/emailQuality');
 
 const DAY = 864e5;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -43,14 +43,18 @@ async function reviewEmails(task, settings = {}) {
     (await Prospect.find({ email: { $in: addrs }, emailSentAt: { $ne: null } }).select('email').lean()).forEach((p) => recent.add(String(p.email).toLowerCase()));
   }
 
+  const badStatus = new Map((await Prospect.find({ email: { $in: addrs }, emailStatus: { $in: ['no_domain', 'bounced', 'undeliverable', 'sample'] } }).select('email emailStatus').lean()).map((p) => [p.email.toLowerCase(), p.emailStatus]));
+  const WHY = { no_domain: 'Their domain doesn\'t receive email', bounced: 'An earlier email to them bounced', undeliverable: 'An earlier email to them never arrived', sample: 'Sample data, not a real person' };
   for (const e of list) {
     const addr = String(e.email || '').toLowerCase();
+    if (badStatus.has(addr)) flag(e, WHY[badStatus.get(addr)]);
     if (!EMAIL_RE.test(addr)) flag(e, 'The email address looks invalid');
     else if (ignore.has(addr)) flag(e, 'That is one of our own addresses');
     else if (seen.has(addr)) flag(e, 'Same person twice in this batch');
     else if (recent.has(addr)) flag(e, 'Already emailed recently');
     else if (/\.gov(\.ng)?$/i.test(addr)) flag(e, 'Government address: not part of the plan');
     else if (task.job !== 'health' && isGenericEmail(addr)) flag(e, `${addr.split('@')[0]}@ is a shared inbox: it would only get a generic reply`);
+    else if (!(await canReceive(addr))) flag(e, `${addr.split('@')[1]} doesn't receive email: it would bounce`);
     if (task.job === 'outreach' && !realName(e.name)) flag(e, `“${e.name || 'no name'}” isn't a real person's name`);
     if (task.job === 'outreach' && !String(e.company || '').trim()) flag(e, 'No company: the pitch would read oddly');
     if (e.text != null) {

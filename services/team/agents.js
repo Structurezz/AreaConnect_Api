@@ -21,6 +21,8 @@ const { think, investigate, isAiConfigured, COMPANY } = require('./brain');
 const M = require('./metrics');
 const { isGenericEmail } = require('../../utils/emailQuality');
 const { closest } = require('./similar');
+const { reachable, reachableQuery } = require('./deliverability');
+const { canReceive } = require('../../utils/emailQuality');
 
 const DAY = 864e5;
 const SITE = 'https://area-connector.com';
@@ -127,6 +129,18 @@ const LAGOS_AREAS = ['Lekki', 'Ajah', 'Ikoyi', 'Victoria Island', 'Magodo', 'Gba
 
 // "Not Applicable", "N/A"… aren't people to write to.
 const realName = (n = '') => /[a-z]{2,}/i.test(n) && !/not applicable|^n\/?a$|unknown|^none$|^info$/i.test(String(n).trim());
+// Does this page really show this address? (Gemini sometimes "finds" one by
+// guessing the pattern; guessed addresses bounce.)
+async function onPage(email, url) {
+  try {
+    if (!/^https?:\/\//i.test(url)) return false;
+    const res = await fetch(url, { signal: AbortSignal.timeout(10_000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; AreaConnectorBot/1.0)' } });
+    if (!res.ok) return false;
+    const html = (await res.text()).toLowerCase().replace(/&#64;|&#x40;|\s*\[at\]\s*|\s*\(at\)\s*/g, '@').replace(/\s*\[dot\]\s*|\s*\(dot\)\s*/g, '.');
+    return html.includes(email.toLowerCase());
+  } catch { return false; }
+}
+
 // People already sitting in a batch that waits for Michael (e.g. held by Funmi).
 const waitingIds = async (job) => new Set((await AgentTask.find({ agent: 'tunde', job, status: 'needs_approval' }).select('input').lean())
   .flatMap((t) => (t.input?.prospects || t.input?.emails || []).map((e) => String(e.id))));
@@ -178,7 +192,9 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
           const f = Array.isArray(found) ? found.find((x) => x.n === i + 1) : null;
           const email = String(f?.email || '').trim().toLowerCase();
           const set = { directLookupAt: new Date() };
-          if (EMAIL_OK.test(email) && !isGenericEmail(email) && f.source && !(await Prospect.exists({ email, _id: { $ne: p._id } }))) {
+          // No guesses: the address must actually appear on the page cited, and
+          // its domain must receive mail.
+          if (EMAIL_OK.test(email) && !isGenericEmail(email) && f.source && await onPage(email, f.source) && await canReceive(email) && !(await Prospect.exists({ email, _id: { $ne: p._id } }))) {
             Object.assign(set, { email, notes: `${p.notes ? `${p.notes}\n` : ''}Own email found by Tunde (was ${p.email}): ${String(f.source).slice(0, 200)}` });
             upgraded.push(`${p.name} (${p.company})`);
           }
@@ -186,6 +202,20 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         }
         if (upgraded.length) ctx.log('insight', `Found the decision-maker's own email for ${upgraded.join(', ')}. Their shared inboxes won't be used`);
         return { summary: `Looked up ${todo.length} people we only had a shared inbox for: found ${upgraded.length} own address${upgraded.length === 1 ? '' : 'es'}${todo.length - upgraded.length ? `, ${todo.length - upgraded.length} won't be emailed` : ''}`, result: { upgraded } };
+      },
+    },
+    {
+      // What actually happened to our emails (Resend): bounced or stuck
+      // addresses are marked and never emailed again; new prospects get a
+      // domain check. Keeps hello@area-connector.com out of spam folders.
+      key: 'check-deliveries', title: 'Check which emails really arrived', every: 60,
+      async run(ctx) {
+        const D = require('./deliverability');
+        const r = await D.syncResend().catch((err) => ({ error: err.message }));
+        const l = await D.checkList();
+        const bad = (r.newlyBounced || 0) + (r.newlyUndeliverable || 0) + l.dead + l.samples;
+        if (bad) ctx.log('insight', `Cleaned the pipeline: ${[r.newlyBounced && `${r.newlyBounced} bounced`, r.newlyUndeliverable && `${r.newlyUndeliverable} undeliverable`, l.dead && `${l.dead} with no mail server`, l.samples && `${l.samples} sample prospects`].filter(Boolean).join(', ')}. They won't be emailed again`);
+        return { summary: r.error ? `Couldn't read Resend (${r.error}); checked ${l.checked} domains, ${l.dead} dead` : `Resend: ${r.delivered} of the last ${r.checked} delivered${r.bounced?.length ? `, ${r.bounced.length} bounced` : ''}${r.undeliverable?.length ? `, ${r.undeliverable.length} undeliverable` : ''}; checked ${l.checked} domains, ${l.dead} dead` };
       },
     },
     {
@@ -199,9 +229,10 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         if (pending) return { summary: 'An outreach batch is still waiting for your approval' };
         const held = await waitingIds('outreach');
         // Lagos first (the plan), then everyone else; never government.
-        const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(room + 60).lean()).filter((p) => realName(p.name) && !isGenericEmail(p.email) && !held.has(String(p._id)));
+        const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' }, ...reachableQuery }).sort({ createdAt: 1 }).limit(room + 60).lean()).filter((p) => realName(p.name) && !isGenericEmail(p.email) && !held.has(String(p._id)));
         const isLagos = (p) => /lagos/i.test(p.state || '') || /lagos|lekki|ajah|ikoyi|victoria island|ikeja|magodo|gbagada|surulere|yaba/i.test(p.city || '');
-        const list = [...fresh.filter(isLagos), ...fresh.filter((p) => !isLagos(p))].slice(0, room);
+        // Only addresses that can receive mail (dead domains are marked and skipped).
+        const list = (await reachable([...fresh.filter(isLagos), ...fresh.filter((p) => !isLagos(p))].slice(0, room + 20))).slice(0, room);
         if (!list.length) return { summary: 'No new prospects to email; the next search will find more' };
         return {
           summary: `Ready to email ${list.length} new prospect${list.length === 1 ? '' : 's'} the AreaConnector pitch`,
@@ -232,7 +263,7 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         const pending = !ctx.settings.autopilot?.tunde && await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'Yesterday\'s follow-ups are still waiting for your approval' };
         const held = await waitingIds('follow-up');
-        const due = (await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null }).sort({ emailSentAt: 1 }).limit(20).lean()).filter((p) => !held.has(String(p._id)) && !isGenericEmail(p.email)).slice(0, 10);
+        const due = (await reachable((await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null, ...reachableQuery }).sort({ emailSentAt: 1 }).limit(30).lean()).filter((p) => !held.has(String(p._id)) && !isGenericEmail(p.email)))).slice(0, 10);
         if (!due.length) return { summary: 'No one is due a follow-up today' };
         let emails;
         if (isAiConfigured()) {
@@ -377,8 +408,8 @@ async function writeFromPlan(ctx, idea) {
 const PULSE_KEY = 'team.bayo.lastPulse';
 const bayo = {
   key: 'bayo', name: 'Bayo', role: 'Growth lead', color: '#0ea5e9',
-  expertise: `How you work: you're a growth lead who thinks in funnels and bottlenecks. Visitors → demo/sign-up → activated (residents invited, guards on the app, first passes) → paying. Every day you find the narrowest step and point the team at it, with numbers. You compare this week with last week, separate signal from noise (small numbers swing a lot), and kill activities that don't move the goal of 25 paying Lagos estates. You prefer a few sharp, owned bets over many vague tasks, give each bet a measurable outcome and check it the next day. You push back on vanity metrics and say plainly when the plan isn't working.`,
-  mission: 'Owns the goal (25 paying Lagos estates by March), watches traffic, sign-ups and demos around the clock, and sets the team\'s priorities.',
+  expertise: `You are the brain behind AreaConnector's growth and you're accountable for it: Michael has told you plainly that if he doesn't see the numbers move, you're out and he'll replace you. So you act like it: you coordinate the team every day (who does what next, in what order, and why), chase anything stalled, stop busywork, and report honestly, never dressing up a bad week. When a teammate tells you they've finished something, you decide the next move straight away. How you work: you're a growth lead who thinks in funnels and bottlenecks. Visitors → demo/sign-up → activated (residents invited, guards on the app, first passes) → paying. Every day you find the narrowest step and point the team at it, with numbers. You compare this week with last week, separate signal from noise (small numbers swing a lot), and kill activities that don't move the goal of 25 paying Lagos estates. You prefer a few sharp, owned bets over many vague tasks, give each bet a measurable outcome and check it the next day. You push back on vanity metrics and say plainly when the plan isn't working.`,
+  mission: 'Owns the goal (25 paying Lagos estates by March) and answers for it: coordinates the whole team, decides the next move whenever someone finishes, watches traffic, sign-ups and demos around the clock, and sets the priorities.',
   jobs: [
     {
       key: 'pulse', title: 'Check the numbers', every: 180,
@@ -508,6 +539,32 @@ const SUB_JOBS = {
   ngozi: { health: () => ({}) },
   bayo: { pulse: () => ({}) },
 };
+// Anything agreed with Michael that no other job covers (research, a plan,
+// a draft, a check) still gets done and reported, by the agent it was
+// agreed with.
+for (const a of AGENTS) {
+  a.jobs.push({
+    key: 'agreed-task', title: 'Do something agreed with Michael (research, a plan, a draft or a check)', assignable: true,
+    inputs: '{"brief": "exactly what to do and what to hand back"}',
+    async run(ctx, input) {
+      const brief = String(input.brief || input.title || '').trim();
+      if (!brief) return { summary: 'Nothing to do: the task had no brief' };
+      if (!isAiConfigured()) throw new Error('Gemini is off, so I can\'t work on this yet');
+      const inv = await investigate(`${COMPANY}
+
+You are ${a.name}, ${a.role} at AreaConnector. ${a.mission}
+${a.expertise || ''}
+
+Michael (the founder) agreed this with you: "${brief}"
+Do it now, as far as you can, from the real data: look things up with the tools, analyse, plan or draft. Real numbers only; never invent customers or results. This job can't send emails or post anything: if that's needed next, say which teammate's job should do it.
+
+Return ONLY JSON: {"summary": string (one line for Michael: what you did and the key finding), "report": string (the finished work in plain text, under 400 words), "next": [string] (0-3 follow-ups)}`, { temperature: 0.5, smart: true, rounds: 3, timeoutMs: 90_000 });
+      const r = inv?.answer;
+      if (!r?.summary) throw new Error('I couldn\'t finish this one; I\'ll pick it up again if you ask');
+      return { summary: String(r.summary).slice(0, 300), result: { brief, report: String(r.report || ''), next: Array.isArray(r.next) ? r.next.slice(0, 3) : [] } };
+    },
+  });
+}
 const MAX_SUBS = 3;
 const subJobsFor = (agent) => Object.keys(SUB_JOBS[agent] || {}).map((k) => ({ key: k, title: findJob(agent, k)?.title || k }));
 const subInput = (agent, job, focus = '') => (SUB_JOBS[agent]?.[job] ? SUB_JOBS[agent][job](String(focus)) : null);
@@ -520,7 +577,7 @@ function assignableList() {
 
 // Turn AI-proposed moves into tasks, keeping only real agents and jobs, and
 // never queueing a job that's already waiting to run.
-const HANDOFF_CAP = { 'social-post': 2, 'trend-post': 1, 'write-article': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
+const HANDOFF_CAP = { 'agreed-task': 4, 'social-post': 2, 'trend-post': 1, 'write-article': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
 async function handoffs(ctx, moves, from) {
   const made = [];
   for (const mv of (Array.isArray(moves) ? moves : []).slice(0, 6)) {

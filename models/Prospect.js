@@ -22,6 +22,11 @@ const prospectSchema = new mongoose.Schema({
   emailSentAt: { type: Date },
   followedUpAt: { type: Date },   // the AI sales agent's follow-up email (services/team)
   directLookupAt: { type: Date }, // Tunde looked for the person's own address (the one on file is a shared inbox)
+  // Can we actually reach them? ok | no_domain (no mail server) | bounced |
+  // undeliverable (stuck "delayed" at Resend) | sample (seeded demo data).
+  // Anything but ok/unchecked is never emailed by the AI team.
+  emailStatus:    { type: String, enum: ['ok', 'no_domain', 'bounced', 'undeliverable', 'sample'], default: undefined },
+  emailCheckedAt: { type: Date },
   notes:       { type: String, default: '' },
 }, { timestamps: true });
 

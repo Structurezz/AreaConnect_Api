@@ -109,6 +109,9 @@ const SEED_PROSPECTS = [
 
 // ── Controller functions ───────────────────────────────────────────────────────
 
+// The sample list above isn't real people: the AI team never emails it.
+exports.SAMPLE_EMAILS = SEED_PROSPECTS.map((p) => p.email.toLowerCase());
+
 exports.seedProspects = async (req, res) => {
   try {
     const count = await Prospect.countDocuments();

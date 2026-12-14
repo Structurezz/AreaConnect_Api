@@ -22,4 +22,34 @@ function isGenericEmail(email) {
   return GENERIC_START.test(local) || GENERIC_EXACT.has(local);
 }
 
-module.exports = { isGenericEmail, localPart };
+// Can this address receive mail at all? Its domain must have a mail server
+// (MX record). Made-up domains fail here instead of bouncing and hurting
+// our sender reputation. Cached per domain for a day.
+const mxCache = new Map();
+// Asks DNS over HTTPS (Google, then Cloudflare): works on any host, no
+// resolver setup needed. Status 3 = no such domain.
+async function lookupMx(domain) {
+  for (const url of [`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=MX`, `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=MX`]) {
+    try {
+      const res = await fetch(url, { headers: { accept: 'application/dns-json' }, signal: AbortSignal.timeout(6000) });
+      if (!res.ok) continue;
+      const j = await res.json();
+      if (j.Status === 3) return false;
+      if (j.Status !== 0) continue;
+      return (j.Answer || []).some((a) => a.type === 15 && !/\s\.$/.test(a.data));
+    } catch { /* try the next one */ }
+  }
+  return null; // couldn't tell
+}
+async function canReceive(email) {
+  const domain = String(email || '').trim().toLowerCase().split('@')[1];
+  if (!domain || !domain.includes('.')) return false;
+  const hit = mxCache.get(domain);
+  if (hit && Date.now() - hit.at < 864e5) return hit.ok;
+  const ok = await lookupMx(domain);
+  if (ok === null) return true; // DNS trouble isn't proof the domain is dead; don't cache
+  mxCache.set(domain, { ok, at: Date.now() });
+  return ok;
+}
+
+module.exports = { isGenericEmail, localPart, canReceive };
