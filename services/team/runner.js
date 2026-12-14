@@ -117,38 +117,15 @@ async function runTask(task) {
     if (out.approval) {
       const auto = settings.autopilot?.[task.agent];
       Object.assign(task, { input: { ...(task.input || {}), ...out.approval }, summary: out.summary });
-      // Funmi reads the batch before anything goes out.
-      const qa = await require('./qa').reviewEmails(task, settings).catch((err) => ({ error: err.message }));
-      if (qa.error) await log('funmi', 'error', `Couldn't check ${agent.name}'s emails (${qa.error}), so they wait for you`, { task: task._id });
-      if (auto && job.approve && !qa.error) {
-        if (qa.hold.length) {
-          const held = await AgentTask.create({
-            agent: task.agent, job: task.job, title: `${task.title} (held by Funmi)`, source: 'agent', status: 'needs_approval',
-            sub: task.sub, subName: task.subName,
-            input: { ...task.input, [qa.key]: qa.hold.map((h) => h.item), qa: { heldBatch: true, notes: qa.notes, held: Object.fromEntries(qa.hold.map((h) => [require('./qa').itemKey(task.job, h.item), h.why])) } },
-            summary: `Funmi held ${qa.hold.length} of ${agent.name}'s email${qa.hold.length === 1 ? '' : 's'}: ${qa.hold[0].why}${qa.hold.length > 1 ? '…' : ''}`,
-          });
-          await log('funmi', 'alert', `Held ${qa.hold.length} email${qa.hold.length === 1 ? '' : 's'} from ${agent.name} for you to read: ${[...new Set(qa.hold.map((h) => h.why))].slice(0, 2).join('; ')}`, { task: held._id });
-        }
-        task.input = { ...task.input, [qa.key]: qa.pass, qa: { notes: qa.notes, passed: qa.pass.length, held: qa.hold.length } };
-        task.markModified('input');
-        if (!qa.pass.length) {
-          Object.assign(task, { status: 'done', summary: `${out.summary} → all held by Funmi for your OK`, finishedAt: new Date() });
-        } else {
-          await log('funmi', 'done', `Checked ${agent.name}'s batch: ${qa.pass.length} ready to go${qa.hold.length ? `, ${qa.hold.length} held` : ''}`, { task: task._id });
-          task.status = 'approved'; task.decidedBy = 'autopilot (checked by Funmi)';
-          await task.save();
-          const done = await job.approve(ctx, task);
-          Object.assign(task, { status: 'done', summary: `${out.summary} → ${done.summary} (checked by Funmi)`, result: { ...done.result, qa: task.input.qa }, finishedAt: new Date() });
-          await log(task.agent, 'done', task.summary, { task: task._id });
-        }
-      } else {
-        if (!qa.error) {
+      if (!(auto && job.approve && await sendThroughFunmi(task, job, ctx, out.summary))) {
+        // Autopilot off (or Funmi couldn't check): the batch waits, with her notes.
+        const qa = await require('./qa').reviewEmails(task, settings).catch(() => null);
+        if (qa) {
           task.input = { ...task.input, qa: { notes: qa.notes, held: Object.fromEntries(qa.hold.map((h) => [require('./qa').itemKey(task.job, h.item), h.why])) } };
           task.markModified('input');
         }
         task.status = 'needs_approval';
-        await log(task.agent, 'alert', `Needs your OK: ${task.subName ? `${task.subName}: ` : ''}${out.summary}${qa.hold?.length ? ` (Funmi flagged ${qa.hold.length})` : ''}`, { task: task._id });
+        await log(task.agent, 'alert', `Needs your OK: ${task.subName ? `${task.subName}: ` : ''}${out.summary}${qa?.hold?.length ? ` (Funmi flagged ${qa.hold.length})` : ''}`, { task: task._id });
       }
     } else {
       Object.assign(task, { status: 'done', summary: out.summary || 'Done', result: out.result, finishedAt: new Date() });
@@ -166,6 +143,72 @@ async function runTask(task) {
     emit('task', { phase: 'end', task: { _id: task._id, agent: task.agent, sub: task.sub, subName: task.subName, title: task.title, status: task.status, summary: task.summary } });
     if (task.sub) {
       await SubAgent.updateOne({ _id: task.sub }, { $inc: { 'stats.runs': 1 }, $set: { 'stats.lastRunAt': new Date(), 'stats.lastSummary': task.summary || '', 'stats.lastError': task.status === 'failed' ? task.error : '' } }).catch(() => {});
+    }
+  }
+}
+
+// Funmi reads the batch; what she passes goes out now, what she doubts
+// waits for Michael as its own batch. False when she couldn't check it.
+async function sendThroughFunmi(task, job, ctx, summary) {
+  const agent = byKey[task.agent];
+  const Q = require('./qa');
+  const qa = await Q.reviewEmails(task, settings).catch((err) => ({ error: err.message }));
+  if (qa.error) {
+    await log('funmi', 'error', `Couldn't check ${agent.name}'s emails (${qa.error}), so they wait for you`, { task: task._id });
+    return false;
+  }
+  if (qa.hold.length) {
+    const held = await AgentTask.create({
+      agent: task.agent, job: task.job, title: `${task.title} (held by Funmi)`, source: 'agent', status: 'needs_approval',
+      sub: task.sub, subName: task.subName,
+      input: { ...task.input, [qa.key]: qa.hold.map((h) => h.item), qa: { heldBatch: true, notes: qa.notes, held: Object.fromEntries(qa.hold.map((h) => [Q.itemKey(task.job, h.item), h.why])) } },
+      summary: `Funmi held ${qa.hold.length} of ${agent.name}'s email${qa.hold.length === 1 ? '' : 's'}: ${qa.hold[0].why}${qa.hold.length > 1 ? '…' : ''}`,
+    });
+    await log('funmi', 'alert', `Held ${qa.hold.length} email${qa.hold.length === 1 ? '' : 's'} from ${agent.name} for you to read: ${[...new Set(qa.hold.map((h) => h.why))].slice(0, 2).join('; ')}`, { task: held._id });
+  }
+  task.input = { ...task.input, [qa.key]: qa.pass, qa: { notes: qa.notes, passed: qa.pass.length, held: qa.hold.length } };
+  task.markModified('input');
+  if (!qa.pass.length) {
+    Object.assign(task, { status: 'done', summary: `${summary} → all held by Funmi for your OK`, finishedAt: new Date() });
+    return true;
+  }
+  await log('funmi', 'done', `Checked ${agent.name}'s batch: ${qa.pass.length} ready to go${qa.hold.length ? `, ${qa.hold.length} held` : ''}`, { task: task._id });
+  task.status = 'approved'; task.decidedBy = 'autopilot (checked by Funmi)';
+  await task.save();
+  const done = await job.approve(ctx, task);
+  Object.assign(task, { status: 'done', summary: `${summary} → ${done.summary} (checked by Funmi)`, result: { ...done.result, qa: task.input.qa }, finishedAt: new Date() });
+  await log(task.agent, 'done', task.summary, { task: task._id });
+  return true;
+}
+
+// A batch left waiting from before an agent went on autopilot (or while it
+// was off) no longer sits there: once they're on autopilot it goes through
+// Funmi and out. Batches Funmi herself held stay for Michael. Only recent
+// ones: an old check-in would read oddly now.
+const RELEASE_AGE = { outreach: 7, 'follow-up': 7, health: 2 };
+async function releaseWaiting() {
+  for (const a of AGENTS.filter((x) => settings.autopilot?.[x.key] && !settings.paused?.[x.key] && !busy.has(x.key))) {
+    const task = await AgentTask.findOneAndUpdate(
+      { agent: a.key, status: 'needs_approval', sub: null, 'input.qa.heldBatch': { $ne: true }, job: { $in: Object.keys(RELEASE_AGE) } },
+      { $set: { status: 'running' } }, { sort: { createdAt: 1 }, new: true },
+    );
+    if (!task) continue;
+    const job = findJob(task.agent, task.job);
+    if (!job?.approve || Date.now() - task.createdAt > (RELEASE_AGE[task.job] || 2) * 864e5) {
+      await AgentTask.updateOne({ _id: task._id }, { $set: { status: 'rejected', decidedBy: 'expired: too old to send', finishedAt: new Date() } });
+      await log(a.key, 'note', `Dropped a batch that waited too long to send: ${task.summary || task.title}`, { task: task._id });
+      continue;
+    }
+    busy.add(a.key);
+    try {
+      await log(a.key, 'note', `Autopilot is on, so the batch that was waiting for you goes out now (after Funmi's check): ${task.summary || task.title}`, { task: task._id });
+      if (!await sendThroughFunmi(task, job, ctxFor(a.key, task), task.summary || task.title)) task.status = 'needs_approval';
+      await task.save();
+    } catch (err) {
+      await AgentTask.updateOne({ _id: task._id }, { $set: { status: 'failed', error: String(err.message).slice(0, 500), finishedAt: new Date() } });
+      await log(a.key, 'error', `Couldn't send the waiting batch: ${String(err.message).slice(0, 200)}`, { task: task._id });
+    } finally {
+      busy.delete(a.key);
     }
   }
 }
@@ -290,6 +333,7 @@ async function tick(now = new Date()) {
     await claimScheduled(now);
     await claimSubs(now);
     await claimQueued(now);
+    await releaseWaiting().catch((err) => console.error('[team] release failed:', err.message));
     await require('./meetings').maybeHold(now, { log, metrics, handoff, settings, emit }).catch((err) => console.error('[team] meeting failed:', err.message));
   } finally {
     ticking = false;

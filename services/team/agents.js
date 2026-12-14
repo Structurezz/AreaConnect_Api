@@ -194,7 +194,8 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         const sentToday = await Prospect.countDocuments({ emailSentAt: { $gte: new Date(+ctx.now - DAY) } });
         const room = Math.max(0, PITCH_CAP() - sentToday);
         if (!room) return { summary: `Already emailed ${sentToday} prospects in 24 h (daily cap ${PITCH_CAP()})` };
-        const pending = await AgentTask.exists({ agent: 'tunde', job: 'outreach', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
+        // On autopilot a waiting batch never blocks new emails (the runner sends it).
+        const pending = !ctx.settings.autopilot?.tunde && await AgentTask.exists({ agent: 'tunde', job: 'outreach', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'An outreach batch is still waiting for your approval' };
         const held = await waitingIds('outreach');
         // Lagos first (the plan), then everyone else; never government.
@@ -227,7 +228,8 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
     {
       key: 'follow-up', title: 'Follow up with prospects who went quiet', at: ['11:15'],
       async run(ctx) {
-        const pending = await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
+        // On autopilot a waiting batch never blocks new emails (the runner sends it).
+        const pending = !ctx.settings.autopilot?.tunde && await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'Yesterday\'s follow-ups are still waiting for your approval' };
         const held = await waitingIds('follow-up');
         const due = (await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null }).sort({ emailSentAt: 1 }).limit(20).lean()).filter((p) => !held.has(String(p._id)) && !isGenericEmail(p.email)).slice(0, 10);
