@@ -88,8 +88,8 @@ async function start(who, members = keys) {
   const opening = solo
     ? `Michael has called ${byKey[crew[0]].name} (${byKey[crew[0]].role}) for a one-to-one. ${byKey[crew[0]].name} opens: a sharp, honest briefing on their area against the goal (what's working, what isn't, the one thing they'd change to convert faster), then asks what Michael wants to dig into. 2–3 lines, all by ${byKey[crew[0]].name}.`
     : full
-      ? 'Write the opening of the war room: Bayo welcomes Michael with the headline numbers against the goal and names the single biggest bottleneck to conversions. Ada, Tunde, Kemi and Ngozi each say in one line what the numbers mean for them and what they\'re changing. Then the team ARGUES about the single best move this week to get paying estates: at least two agents disagree and say why with data, Funmi challenges the weakest idea, and Bayo calls the decision with an owner and a deadline. Bayo then hands over to Michael. 10–14 lines; mark each line\'s kind: "position", "challenge", "rebuttal" or "decision" (the opening updates are "position").'
-      : `Michael has called ${names(crew)} into a meeting. Each gives a sharp update on their area against the goal, then they argue about the best move this week to convert faster, challenge each other with data, and agree a decision with an owner and a deadline. ${crew.includes('bayo') ? 'Bayo' : byKey[crew[0]].name} hands over to Michael. 5–9 lines; mark each line's kind: "position", "challenge", "rebuttal" or "decision". Only ${names(crew)} speak.`;
+      ? 'Write the opening of the war room: Bayo welcomes Michael with the headline numbers against the goal and names the single biggest bottleneck to conversions. Ada, Tunde, Kemi and Ngozi each say in one line what the numbers mean for them and what they\'re changing. Then the team ARGUES about the single best move this week to get paying estates: at least two agents disagree and say why with data, Funmi challenges the weakest idea, and Bayo calls the decision with an owner and a deadline. Bayo then reads out today\'s agenda in one line and says he\'ll run it, Michael can jump in any time. 10–14 lines; mark each line\'s kind: "position", "challenge", "rebuttal" or "decision" (the opening updates are "position").'
+      : `Michael has called ${names(crew)} into a meeting. Each gives a sharp update on their area against the goal, then they argue about the best move this week to convert faster, challenge each other with data, and agree a decision with an owner and a deadline. ${crew.includes('bayo') ? 'Bayo' : byKey[crew[0]].name} reads out the agenda in one line and says they'll run it, Michael can jump in any time. 5–9 lines; mark each line's kind: "position", "challenge", "rebuttal" or "decision". Only ${names(crew)} speak.`;
   let r = null;
   if (isAiConfigured()) {
     r = await think(`${COMPANY}
@@ -103,7 +103,9 @@ ${ACTIONS()}
 
 Make it insightful, not a status read-out. Real disagreement is welcome when it's backed by the numbers: the point is the best decision, not politeness.
 
-Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]}`, { temperature: 0.85, timeoutMs: 45_000, thinking: 2048 }).catch(() => null);
+${solo ? '' : `Also set today's agenda for the chair to run: 3–5 items, each a sharp question that moves conversions this week (e.g. "Why did none of our 176 pitched prospects reply, and what do we send instead?"), with the agent who must answer it.`}
+
+Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${solo ? '' : ', "agenda": [{"title": string, "owner": string (agent key)}]'}}`, { temperature: 0.85, timeoutMs: 45_000, thinking: 2048 }).catch(() => null);
   }
   let lines = cleanLines(r?.lines, crew);
   if (!lines.length) {
@@ -114,7 +116,63 @@ Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "k
       ...crew.filter((k) => k !== lead).map((k) => ({ agent: k, text: `${byKey[k].mission} Ask me anything about it.` })),
     ].map((l) => ({ ...l, at: new Date() }));
   }
-  return TeamCall.create({ startedBy: who, members: crew, transcript: lines, proposals: cleanActions(r?.actions), ai: Boolean(r) });
+  const chair = solo ? null : crew.includes('bayo') ? 'bayo' : crew[0];
+  const agenda = (Array.isArray(r?.agenda) ? r.agenda : []).filter((x) => x?.title).slice(0, 5).map((x) => ({ title: String(x.title).slice(0, 200), owner: crew.includes(x.owner) ? x.owner : chair }));
+  if (chair && !agenda.length) agenda.push({ title: 'What is the fastest way to our next paying Lagos estates this week?', owner: chair });
+  return TeamCall.create({ startedBy: who, members: crew, chair, agenda, transcript: lines, proposals: cleanActions(r?.actions), ai: Boolean(r) });
+}
+
+// The chair runs the meeting: the next part of the agenda, without waiting
+// for Michael. Pointed questions to named agents, answers with data,
+// challenges, a decision, and work handed out on the spot (it starts
+// straight away). If Michael just spoke, the chair deals with that first.
+async function next(id, team) {
+  const call = await TeamCall.findById(id);
+  if (!call) throw Object.assign(new Error('Call not found'), { status: 404 });
+  if (call.status !== 'live') return { call, lines: [], done: true };
+  const crew = membersOf(call);
+  const chair = call.chair || (crew.includes('bayo') ? 'bayo' : crew[0]);
+  const items = call.agenda || [];
+  const at = items.findIndex((x) => !x.done);
+  const last = call.transcript[call.transcript.length - 1];
+  const michaelSpoke = last?.agent === 'you'; // and nobody has answered him yet
+  let r = null;
+  if (isAiConfigured()) {
+    r = await think(`${COMPANY}
+
+${byKey[chair].name} is chairing a live meeting with ${names(crew.filter((k) => k !== chair))}. Michael, the founder, is listening and may interrupt. ${VOICE}
+
+${await briefing()}
+
+Agenda:
+${items.map((x, i) => `${i + 1}. ${x.done ? '[done] ' : i === at ? '[NOW] ' : ''}${x.title} (owner: ${byKey[x.owner]?.name || x.owner})`).join('\n') || '(none)'}
+
+The meeting so far:
+${say(call.transcript.slice(-24))}
+
+Write the next part of the meeting (4–8 lines):
+${michaelSpoke ? `- Michael just spoke: ${byKey[chair].name} deals with what he said first (answer it, or have the right agent answer), then steers back to the agenda.\n` : ''}- ${at >= 0 ? `${byKey[chair].name} drives item ${at + 1}: asks the owner a pointed question by name, pushes for specifics and numbers; another agent challenges if it's weak` : `The agenda is done: ${byKey[chair].name} sums up what was decided and who does what, and closes the meeting`}.
+- ${byKey[chair].name} closes the item with a decision and puts people to work: every commitment becomes an action from the job list, starting now.
+- Keep it moving like a real war room: no small talk, no repeating what was already said, real disagreement when it's warranted.
+Set "itemDone": true when item ${at + 1} has been settled. Set "meetingDone": true only when the agenda is finished and the chair has closed.
+
+${ACTIONS()}
+
+Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"|null}], "itemDone": boolean, "meetingDone": boolean, "decision": {"summary": string, "why": string, "owner": string, "metric": string, "deadline": string} | null, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 1536 }).catch(() => null);
+  }
+  const lines = cleanLines(r?.lines, crew);
+  if (!lines.length) return { call, lines: [], done: false, error: 'The meeting stalled for a moment' };
+  call.transcript.push(...lines);
+  if (at >= 0 && r?.itemDone) call.agenda[at].done = true;
+  const d = r?.decision;
+  if (d?.summary) call.decisions.push({ topic: at >= 0 ? items[at].title : 'Meeting', summary: String(d.summary).slice(0, 400), why: String(d.why || '').slice(0, 400), owner: byKey[d.owner] ? d.owner : '', metric: String(d.metric || '').slice(0, 200), deadline: String(d.deadline || '').slice(0, 80) });
+  // The chair puts people to work: actions start now.
+  const fresh = cleanActions(r?.actions, chair);
+  call.proposals.push(...fresh);
+  for (const p of call.proposals.slice(call.proposals.length - fresh.length)) await startProposal(call, p, team);
+  await call.save();
+  const done = Boolean(r?.meetingDone) || at < 0;
+  return { call, lines, done, started: fresh.length };
 }
 
 // A debate: the agents on the call argue a question out and land on the
@@ -237,7 +295,7 @@ async function decide(id, pid, go, team) {
   return call;
 }
 
-async function end(id, team) {
+async function end(id, team, { quiet = false } = {}) {
   const call = await TeamCall.findById(id);
   if (!call) throw Object.assign(new Error('Call not found'), { status: 404 });
   if (call.status === 'ended') return call;
@@ -250,7 +308,7 @@ async function end(id, team) {
   if (isAiConfigured()) {
     r = await think(`${COMPANY}
 
-The AI team's standup call with Michael is ending. ${VOICE}
+The AI team's standup call with Michael is ending.${quiet ? ' (The chair has already closed it; the lines you write are not used, but the headline and what to remember are.)' : ''} ${VOICE}
 The call:
 ${say(call.transcript.slice(-40))}
 Agreed actions now starting: ${started.map((p) => `${byKey[p.agent].name}: ${p.title}`).join(' | ') || 'none'}
@@ -260,8 +318,8 @@ Also list what the team must REMEMBER from this call for every future day: Micha
 Return ONLY JSON: {"headline": string (one-line summary of the call), "lines": [{"agent": "${lead}", "text": string}], "remember": [{"text": string, "agent": string|null}]}`, { temperature: 0.5, timeoutMs: 30_000, thinking: 1024 }).catch(() => null);
     if (r?.remember?.length) await remember(r.remember.map((x) => ({ text: x.text, agent: byKey[x.agent] ? x.agent : null })), 'call').catch(() => {});
   }
-  const lines = cleanLines(r?.lines, crew);
-  call.transcript.push(...(lines.length ? lines : [{ agent: lead, text: `Thanks, Michael. ${started.length ? `${started.length} action${started.length === 1 ? '' : 's'} starting now.` : 'We\'ll keep going on the plan.'} Talk soon.`, at: new Date() }]));
+  const lines = quiet ? [] : cleanLines(r?.lines, crew);
+  if (!quiet) call.transcript.push(...(lines.length ? lines : [{ agent: lead, text: `Thanks, Michael. ${started.length ? `${started.length} action${started.length === 1 ? '' : 's'} starting now.` : 'We\'ll keep going on the plan.'} Talk soon.`, at: new Date() }]));
   call.headline = r?.headline ? String(r.headline).slice(0, 200) : `Call with Michael · ${call.transcript.filter((l) => l.agent === 'you').length} questions · ${started.length} actions`;
   call.status = 'ended';
   call.endedAt = new Date();
@@ -270,4 +328,4 @@ Return ONLY JSON: {"headline": string (one-line summary of the call), "lines": [
   return call;
 }
 
-module.exports = { start, reply, debate, decide, end, replyPrompt, briefing };
+module.exports = { start, next, reply, debate, decide, end, replyPrompt, briefing };

@@ -107,6 +107,17 @@ You can look up the company's real data with the tools before you answer: check 
   return attempt(MODEL);
 }
 
+// What Michael said on a call, from a recording (WAV from the browser):
+// works in every browser, unlike the browser's own speech service.
+async function transcribe(buffer, mimeType = 'audio/wav') {
+  const model = getClient().getGenerativeModel({ model: MODEL, generationConfig: { temperature: 0, thinkingConfig: { thinkingBudget: 0 } } });
+  const res = await withTimeout(model.generateContent([
+    { inlineData: { mimeType, data: buffer.toString('base64') } },
+    { text: 'Transcribe exactly what the speaker says. They are a Nigerian founder talking to their team; it may include Nigerian English or Pidgin and names like Bayo, Ada, Tunde, Kemi, Ngozi, Funmi, AreaConnector, Lekki, Ajah. Return ONLY the words spoken, no labels or notes. If nothing intelligible is said, return an empty string.' },
+  ]), 30_000);
+  return res.response.text().replace(/^["'\s]+|["'\s]+$/g, '').trim();
+}
+
 // ── Team memory ─────────────────────────────────────────────────────
 // [{ text, by, agent?, at }]: decisions and lessons, newest last, max 40.
 const MEMORY_KEY = 'team.memory';
@@ -162,4 +173,4 @@ Never invent numbers, customers, testimonials or results. Use the real figures y
 
 MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.`;
 
-module.exports = { think, investigate, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, forget, memoryText };
+module.exports = { think, investigate, transcribe, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, forget, memoryText };

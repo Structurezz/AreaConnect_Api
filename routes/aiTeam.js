@@ -386,6 +386,22 @@ router.post('/calls/:id/say', async (req, res) => {
     res.json({ lines: out.lines, proposals: out.proposals, call: out.call });
   } catch (err) { fail(res, err); }
 });
+// The chair runs the next part of the meeting.
+router.post('/calls/:id/next', async (req, res) => {
+  try {
+    const out = await Call.next(req.params.id, teamCtx());
+    res.json({ lines: out.lines, done: out.done, started: out.started || 0, error: out.error, call: out.call });
+  } catch (err) { fail(res, err); }
+});
+// Michael's voice → text (a WAV recorded in the browser).
+const audioUpload = require('multer')({ storage: require('multer').memoryStorage(), limits: { fileSize: 12 * 1024 * 1024, files: 1 } });
+router.post('/calls/transcribe', audioUpload.single('audio'), async (req, res) => {
+  try {
+    if (!req.file?.buffer?.length) return res.status(400).json({ message: 'No audio received' });
+    const text = await require('../services/team/brain').transcribe(req.file.buffer, req.file.mimetype || 'audio/wav');
+    res.json({ text });
+  } catch (err) { fail(res, err); }
+});
 router.post('/calls/:id/debate', async (req, res) => {
   try {
     const out = await Call.debate(req.params.id, req.body?.topic);
@@ -396,7 +412,7 @@ router.post('/calls/:id/proposals/:pid', async (req, res) => {
   try { res.json({ call: await Call.decide(req.params.id, req.params.pid, Boolean(req.body?.start), teamCtx()) }); } catch (err) { fail(res, err); }
 });
 router.post('/calls/:id/end', async (req, res) => {
-  try { res.json({ call: await Call.end(req.params.id, teamCtx()) }); } catch (err) { fail(res, err); }
+  try { res.json({ call: await Call.end(req.params.id, teamCtx(), { quiet: Boolean(req.body?.quiet) }) }); } catch (err) { fail(res, err); }
 });
 
 router.patch('/settings', async (req, res) => {

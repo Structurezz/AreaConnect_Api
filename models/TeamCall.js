@@ -7,6 +7,8 @@ const teamCallSchema = new mongoose.Schema({
   status: { type: String, enum: ['live', 'ended'], default: 'live', index: true },
   startedBy: String,
   members: [String],                     // agents on the call (all of them by default)
+  chair: String,                         // who runs the meeting (Bayo when he's on it)
+  agenda: [{ title: String, owner: String, done: { type: Boolean, default: false } }],
   transcript: [{
     agent: String,                       // an agent key, or 'you'
     to: String,                          // who Michael addressed ('team' or an agent)
