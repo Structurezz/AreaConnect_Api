@@ -1,41 +1,148 @@
 // The AI team's thinking: Gemini with a JSON answer, a time limit and one
 // retry. Every caller has a plain fallback, so the team keeps working (and
 // reporting) when Gemini is off or down.
+//   think()        one answer. smart: true uses the stronger model (calls,
+//                  audits, plans, meetings) and falls back to the fast one.
+//   investigate()  lets an agent look things up first (tools.js) through
+//                  Gemini function calling, then answer in JSON.
+//   memory         lessons and decisions the team keeps (calls, Michael's
+//                  instructions, Funmi's audits), fed into every prompt.
 
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { PRODUCT_FACTS } = require('../blogWriter');
 
 const MODEL = process.env.TEAM_MODEL || 'gemini-2.5-flash';
+const SMART_MODEL = process.env.TEAM_SMART_MODEL || 'gemini-2.5-pro';
 const isAiConfigured = () => Boolean(process.env.GEMINI_API_KEY);
 
 let client;
-async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false } = {}) {
+const getClient = () => {
   if (!isAiConfigured()) throw new Error('GEMINI_API_KEY not set');
   client = client || new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-  const model = client.getGenerativeModel({
-    model: MODEL,
-    ...(search ? { tools: [{ googleSearch: {} }] } : {}),
-    generationConfig: search ? { temperature } : { responseMimeType: 'application/json', temperature },
-  });
-  let lastErr;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await Promise.race([
-        model.generateContent(prompt),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini took too long')), timeoutMs)),
-      ]);
-      const text = res.response.text().replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
-      try { return JSON.parse(text); } catch {
-        const m = text.match(/[[{][\s\S]*[\]}]/);
-        if (m) return JSON.parse(m[0]);
-        throw new Error('Gemini returned no JSON');
-      }
-    } catch (err) {
-      lastErr = err;
-      await new Promise((r) => setTimeout(r, 3000));
-    }
+  return client;
+};
+const parseJson = (raw) => {
+  const text = String(raw || '').replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
+  try { return JSON.parse(text); } catch {
+    const m = text.match(/[[{][\s\S]*[\]}]/);
+    if (m) return JSON.parse(m[0]);
+    throw new Error('Gemini returned no JSON');
   }
-  throw lastErr;
+};
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini took too long')), ms))]);
+
+async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false, smart = false } = {}) {
+  const run = async (modelName, ms) => {
+    const model = getClient().getGenerativeModel({
+      model: modelName,
+      ...(search ? { tools: [{ googleSearch: {} }] } : {}),
+      generationConfig: search ? { temperature } : { responseMimeType: 'application/json', temperature },
+    });
+    let lastErr;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await withTimeout(model.generateContent(`${await memoryText()}${prompt}`), ms);
+        return parseJson(res.response.text());
+      } catch (err) {
+        lastErr = err;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+    throw lastErr;
+  };
+  if (smart && SMART_MODEL !== MODEL) {
+    try { return await run(SMART_MODEL, Math.max(timeoutMs, 90_000)); } catch (err) { console.warn(`[team] ${SMART_MODEL} failed (${err.message}), using ${MODEL}`); }
+  }
+  return run(MODEL, timeoutMs);
+}
+
+// Look things up, then answer: up to `rounds` rounds of tool calls before the
+// final JSON. Returns { answer, lookups: [{ name, args }] }.
+async function investigate(prompt, { temperature = 0.5, timeoutMs = 100_000, rounds = 4, smart = true } = {}) {
+  const T = require('./tools');
+  const started = Date.now();
+  const attempt = async (modelName) => {
+    const model = getClient().getGenerativeModel({
+      model: modelName,
+      tools: [{ functionDeclarations: T.declarations() }],
+      generationConfig: { temperature },
+    });
+    // History kept by hand: this SDK sends tool results as role "function",
+    // which the API no longer accepts; they go back as a "user" turn.
+    const contents = [{ role: 'user', parts: [{ text: `${await memoryText()}${prompt}
+
+You can look up the company's real data with the tools before you answer: check the facts you'll rely on instead of guessing (a couple of focused lookups beat many). When you have what you need, answer with ONLY the JSON asked for, no other text.` }] }];
+    const lookups = [];
+    const send = async (ms) => {
+      const res = await withTimeout(model.generateContent({ contents }), ms);
+      const content = res.response.candidates?.[0]?.content;
+      if (content?.parts?.length) contents.push({ role: 'model', parts: content.parts });
+      return res;
+    };
+    let res = await send(timeoutMs);
+    for (let i = 0; i < rounds; i++) {
+      const calls = res.response.functionCalls?.() || [];
+      if (!calls.length) break;
+      const left = timeoutMs - (Date.now() - started);
+      if (left < 15_000) break;
+      const parts = [];
+      for (const c of calls.slice(0, 4)) {
+        lookups.push({ name: c.name, args: c.args });
+        const safe = JSON.parse(JSON.stringify((await T.call(c.name, c.args)) ?? {}));
+        parts.push({ functionResponse: { name: c.name, response: Array.isArray(safe) ? { rows: safe } : safe } });
+      }
+      contents.push({ role: 'user', parts });
+      res = await send(left);
+    }
+    // Out of rounds while still asking: make it answer now.
+    if ((res.response.functionCalls?.() || []).length) {
+      contents.push({ role: 'user', parts: [{ text: 'No more lookups. Answer now with ONLY the JSON asked for.' }] });
+      res = await send(30_000);
+    }
+    return { answer: parseJson(res.response.text()), lookups };
+  };
+  if (smart && SMART_MODEL !== MODEL) {
+    try { return await attempt(SMART_MODEL); } catch (err) { console.warn(`[team] investigate on ${SMART_MODEL} failed (${err.message}), using ${MODEL}`); }
+  }
+  return attempt(MODEL);
+}
+
+// ── Team memory ─────────────────────────────────────────────────────
+// [{ text, by, agent?, at }]: decisions and lessons, newest last, max 40.
+const MEMORY_KEY = 'team.memory';
+let memCache = { at: 0, rows: [] };
+async function getMemory() {
+  if (Date.now() - memCache.at < 60_000) return memCache.rows;
+  const AppConfig = require('../../models/AppConfig');
+  memCache = { at: Date.now(), rows: (await AppConfig.findOne({ key: MEMORY_KEY }).lean())?.value || [] };
+  return memCache.rows;
+}
+async function remember(items, by) {
+  const AppConfig = require('../../models/AppConfig');
+  const rows = await getMemory();
+  const seen = new Set(rows.map((r) => r.text.toLowerCase()));
+  const fresh = (Array.isArray(items) ? items : [items])
+    .map((x) => (typeof x === 'string' ? { text: x } : x))
+    .filter((x) => x?.text && !seen.has(String(x.text).toLowerCase()))
+    .map((x) => ({ text: String(x.text).slice(0, 300), agent: x.agent || null, by, at: new Date() }));
+  if (!fresh.length) return rows;
+  const next = [...rows, ...fresh].slice(-40);
+  await AppConfig.updateOne({ key: MEMORY_KEY }, { $set: { value: next } }, { upsert: true });
+  memCache = { at: Date.now(), rows: next };
+  return next;
+}
+async function forget(index) {
+  const AppConfig = require('../../models/AppConfig');
+  const rows = [...(await getMemory())];
+  rows.splice(Number(index), 1);
+  await AppConfig.updateOne({ key: MEMORY_KEY }, { $set: { value: rows } }, { upsert: true });
+  memCache = { at: Date.now(), rows };
+  return rows;
+}
+async function memoryText() {
+  const rows = await getMemory().catch(() => []);
+  if (!rows.length) return '';
+  return `WHAT THE TEAM HAS LEARNED AND AGREED (follow these; newest last):\n${rows.map((r) => `- ${r.agent ? `[${r.agent}] ` : ''}${r.text}`).join('\n')}\n\n`;
 }
 
 const COMPANY = `AreaConnector (area-connector.com) is a young Nigerian startup, founded in Lagos in August 2026 by Michael Orizu. The company's biggest problem right now is LOW VISIBILITY: too few people know it exists. Everything the team does should get more of the right people (estate managers, school owners, university administrators, hotel and hospital managers, industrial site managers) to see it, visit the site, book a demo or start the 14-day free trial.
@@ -53,4 +160,4 @@ ${PRODUCT_FACTS}
 
 Never invent numbers, customers, testimonials or results. Use the real figures you're given.`;
 
-module.exports = { think, isAiConfigured, COMPANY, MODEL };
+module.exports = { think, investigate, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, forget, memoryText };

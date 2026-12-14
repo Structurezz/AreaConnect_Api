@@ -10,6 +10,7 @@ const teamCallSchema = new mongoose.Schema({
     agent: String,                       // an agent key, or 'you'
     to: String,                          // who Michael addressed ('team' or an agent)
     text: String,
+    checked: [String],                   // what the agents looked up before answering
     at: { type: Date, default: Date.now },
   }],
   proposals: [{

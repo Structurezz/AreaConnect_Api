@@ -17,7 +17,7 @@ const DemoBooking = require('../../models/DemoBooking');
 const Estate = require('../../models/Estate');
 const AgentTask = require('../../models/AgentTask');
 const AppConfig = require('../../models/AppConfig');
-const { think, isAiConfigured, COMPANY } = require('./brain');
+const { think, investigate, isAiConfigured, COMPANY } = require('./brain');
 const M = require('./metrics');
 const { isGenericEmail } = require('../../utils/emailQuality');
 
@@ -50,6 +50,7 @@ async function sendPersonal(msg) {
 // ════════════════════════════════════════════════════════════════════
 const ada = {
   key: 'ada', name: 'Ada', role: 'Social media manager', color: '#ec4899',
+  expertise: `How you work: you think in hooks, not features. The first second of a Reel and the first line of a caption decide everything. You know Lagos estate life (gate wahala, unknown visitors, levy defaulters, WhatsApp group chaos, generator and security levies) and turn it into relatable, specific moments. You judge posts by saves, shares and comments, not likes; you double down on formats that get them and drop the ones that don't. Every post has one clear next step (link in bio → free trial or demo). You watch what works for proptech and Nigerian B2B brands, and you never post anything generic that could be from any company.`,
   mission: 'Keeps Instagram posting every day, a mix of Reels, pictures and blog posts, and fixes anything that breaks.',
   jobs: [
     {
@@ -130,6 +131,7 @@ const waitingIds = async (job) => new Set((await AgentTask.find({ agent: 'tunde'
 const PITCH_CAP = () => Number(process.env.TEAM_DAILY_PITCH_CAP || 25);
 const tunde = {
   key: 'tunde', name: 'Tunde', role: 'Sales lead', color: '#f59e0b',
+  expertise: `How you work: you sell like a top Nigerian B2B closer. You go after people who control many sites (facility management firms, security companies, developers at handover, residents' association chairs), because one yes there is 10–30 estates. You lead with their pain (unknown visitors, gatemen with paper logbooks, unpaid service charges, residents complaining in WhatsApp groups) in their words, not our features. You personalise every touch with something real about their company or estate, keep emails short with one easy ask, and follow up with value, not 'just checking in'. You know Nigerian buyers trust referrals and people they've met, so you look for warm paths (mutual estates, associations, NIESV, IFMA Nigeria) and suggest WhatsApp or a call when email goes quiet. You track what gets replies and change the message when it doesn't. Shared inboxes (info@) are a waste: you find the decision-maker.`,
   mission: 'Finds Lagos facility managers, security companies, developers and residents\' association chairs, emails them, follows up, and briefs you before every demo.',
   autopilotable: true,
   jobs: [
@@ -230,7 +232,9 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         if (isAiConfigured()) {
           emails = await think(`${COMPANY}
 
-You are Tunde, AreaConnector's sales lead, writing short follow-up emails (signed off later as Michael Orizu, the founder) to people who got our pitch email about a week ago and didn't reply. Each email: 60–100 words, warm and human, Nigerian business English, one specific reason AreaConnector helps THEIR kind of organisation, and one easy ask (a 15-minute demo at ${SITE}/contact or starting the free trial). No pressure, no fake urgency, no invented facts. No sign-off (it's added).
+You are Tunde, AreaConnector's sales lead. ${tunde.expertise}
+
+You are writing short follow-up emails (signed off later as Michael Orizu, the founder) to people who got our pitch email about a week ago and didn't reply. Each email: 60–100 words, warm and human, Nigerian business English, one specific reason AreaConnector helps THEIR kind of organisation, and one easy ask (a 15-minute demo at ${SITE}/contact or starting the free trial). No pressure, no fake urgency, no invented facts. No sign-off (it's added).
 
 People:
 ${due.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company} (${p.type}, ${p.city || 'Nigeria'})`).join('\n')}
@@ -296,6 +300,7 @@ Return ONLY JSON: {"who": string (2–3 sentences on them, say if you couldn't f
 const PLAN_KEY = 'team.kemi.plan';
 const kemi = {
   key: 'kemi', name: 'Kemi', role: 'Content & SEO marketer', color: '#8b5cf6',
+  expertise: `How you work: you're an SEO strategist, not a content mill. You pick topics by search intent and buying stage: problem-aware searches ('how to manage estate visitors', 'service charge defaulters Lagos law') bring the right readers; comparison and how-to pieces convert them. You write for Lagos estate managers and residents' excos with local specifics (areas, naira amounts, Lagos tenancy and estate realities), answer the question in the first paragraph, use clear headings people skim, and link every article to a next step (free trial, demo, a related guide). You check which articles actually get views and build clusters around the winners instead of scattering topics. You never pad: one great article beats three thin ones.`,
   mission: 'Publishes an estate article every day on what Lagos estate managers and residents search for, so Google sends us visitors.',
   jobs: [
     {
@@ -306,7 +311,8 @@ const kemi = {
         const titles = (await Article.find({ status: 'published' }).sort({ publishedAt: -1 }).limit(120).select('title').lean()).map((a) => a.title);
         const plan = await think(`${COMPANY}
 
-You are Kemi, AreaConnector's content and SEO marketer. Goal (the plan): articles that rank on Google and bring LAGOS ESTATE decision-makers to area-connector.com: estate and facility managers, residents' association chairmen and excos, property developers, security companies, and residents who'll push their estate to adopt it.
+You are Kemi, AreaConnector's content and SEO marketer. ${kemi.expertise}
+Goal (the plan): articles that rank on Google and bring LAGOS ESTATE decision-makers to area-connector.com: estate and facility managers, residents' association chairmen and excos, property developers, security companies, and residents who'll push their estate to adopt it.
 What's working on the site:
 ${M.brief(m)}
 Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 5 estate article ideas with clear search intent that we have NOT covered.${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles:
@@ -355,6 +361,7 @@ async function writeFromPlan(ctx, idea) {
 const PULSE_KEY = 'team.bayo.lastPulse';
 const bayo = {
   key: 'bayo', name: 'Bayo', role: 'Growth lead', color: '#0ea5e9',
+  expertise: `How you work: you're a growth lead who thinks in funnels and bottlenecks. Visitors → demo/sign-up → activated (residents invited, guards on the app, first passes) → paying. Every day you find the narrowest step and point the team at it, with numbers. You compare this week with last week, separate signal from noise (small numbers swing a lot), and kill activities that don't move the goal of 25 paying Lagos estates. You prefer a few sharp, owned bets over many vague tasks, give each bet a measurable outcome and check it the next day. You push back on vanity metrics and say plainly when the plan isn't working.`,
   mission: 'Owns the goal (25 paying Lagos estates by March), watches traffic, sign-ups and demos around the clock, and sets the team\'s priorities.',
   jobs: [
     {
@@ -380,14 +387,18 @@ const bayo = {
       async run(ctx) {
         if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
         const m = await ctx.metrics();
-        const moves = await think(`${COMPANY}
+        const prompt = `${COMPANY}
 
-You are Bayo, AreaConnector's growth lead. The numbers:
+You are Bayo, AreaConnector's growth lead. ${bayo.expertise}
+
+The numbers:
 ${M.brief(m)}
 
 Pick the 3 highest-impact moves the team can make in the next 24 hours toward the goal (25 paying Lagos estates) and out of low visibility, following THE PLAN. Each must be one of these jobs (and nothing else):
 ${assignableList()}
-Be specific (which states, which article title, which post). Return ONLY JSON: [{"agent": string, "job": string, "title": string (what and why, one line), "input": object}]`, { temperature: 0.6 });
+First use the tools to find the real bottleneck (traffic and where it comes from, which articles and posts work, pipeline replies, demos, activation of new sites). Be specific (which areas, which article title, which post), and say in each title what number it should move. Return ONLY JSON: [{"agent": string, "job": string, "title": string (what and why, one line), "input": object}]`;
+        const moves = (await investigate(prompt, { temperature: 0.5, timeoutMs: 150_000 }).catch(() => null))?.answer
+          || await think(prompt, { temperature: 0.6, smart: true });
         const made = await handoffs(ctx, moves, 'bayo');
         return { summary: made.length ? `Handed out ${made.length} growth moves: ${made.map((x) => x.title).join('; ')}` : 'No new moves today', result: { moves: made } };
       },
@@ -400,6 +411,7 @@ Be specific (which states, which article title, which post). Return ONLY JSON: [
 // ════════════════════════════════════════════════════════════════════
 const ngozi = {
   key: 'ngozi', name: 'Ngozi', role: 'Customer success', color: '#10b981',
+  expertise: `How you work: you run customer success like a retention owner. A site that hasn't invited residents or set up guards in its first week is at risk, so you look for the missing activation step and offer exactly that help (CSV bulk invite, AreaGuards setup, payment schedules for dues). You know estate managers are busy and answer to their residents' association, so you make them look good: quick wins they can show their exco. You speak warmly, never guilt anyone, notice trials about to end and lapsed customers worth winning back, and turn happy customers into referrals and case studies for Tunde.`,
   mission: 'Welcomes every new site, notices when a customer goes quiet, and reaches out before they leave.',
   autopilotable: true,
   jobs: [
@@ -428,7 +440,9 @@ const ngozi = {
         if (isAiConfigured()) {
           ai = await think(`${COMPANY}
 
-You are Ngozi, AreaConnector's customer success manager, writing short check-in emails (signed later as Michael Orizu, founder) to managers whose site has had no visitor passes in a week. 50–90 words each: friendly, no guilt, offer one concrete tip to get value (e.g. invite residents with the CSV bulk invite, set up guards on the AreaGuards app, create a payment schedule) and offer a quick call. No sign-off.
+You are Ngozi, AreaConnector's customer success manager. ${ngozi.expertise}
+
+You are writing short check-in emails (signed later as Michael Orizu, founder) to managers whose site has had no visitor passes in a week. 50–90 words each: friendly, no guilt, offer one concrete tip to get value (e.g. invite residents with the CSV bulk invite, set up guards on the AreaGuards app, create a payment schedule) and offer a quick call. No sign-off.
 Sites:
 ${todo.map((s, i) => `${i + 1}. ${s.name}, manager ${s.manager || 'unknown'}, ${s.status === 'expired' ? 'subscription lapsed (win them back gently)' : s.status === 'active' ? 'paying customer' : 'on free trial'}${s.trialEndsAt && new Date(s.trialEndsAt) > ctx.now ? `, trial ends ${new Date(s.trialEndsAt).toDateString()}` : ''}, joined ${s.ageDays} days ago`).join('\n')}
 Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.7 }).catch(() => null);

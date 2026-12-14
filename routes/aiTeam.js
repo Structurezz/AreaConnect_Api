@@ -198,6 +198,8 @@ router.post('/instruct', async (req, res) => {
     const to = req.body?.to && byKey[req.body.to] ? req.body.to : 'team';
     if (!text) return res.status(400).json({ message: 'Write an instruction' });
     const row = await R.log('you', 'note', text, { data: { to, by: who(req) } });
+    // Instructions are standing orders: every agent sees them from now on.
+    await require('../services/team/brain').remember({ text: `Michael: ${text}`, agent: to === 'team' ? null : to }, 'michael').catch(() => {});
     let tasks = [];
     if (req.body?.now && isAiConfigured()) {
       const { think, COMPANY } = require('../services/team/brain');
@@ -296,6 +298,22 @@ router.post('/meetings/:kind', async (req, res) => {
     const report = await require('../services/team/meetings').holdNow(kind, { log: R.log, metrics: R.metrics, handoff: R.handoff, settings: R.getSettings(), emit: R.emit });
     res.json({ report });
   } catch (err) { fail(res, err); }
+});
+
+// ── Team memory: what the team has learned and agreed ───────────────
+router.get('/memory', async (req, res) => {
+  try { res.set('Cache-Control', 'no-store').json({ items: await require('../services/team/brain').getMemory() }); } catch (err) { fail(res, err); }
+});
+router.post('/memory', async (req, res) => {
+  try {
+    const text = String(req.body?.text || '').trim();
+    if (!text) return res.status(400).json({ message: 'Write what the team should remember' });
+    const agent = byKey[req.body?.agent] ? req.body.agent : null;
+    res.json({ items: await require('../services/team/brain').remember({ text, agent }, 'michael') });
+  } catch (err) { fail(res, err); }
+});
+router.delete('/memory/:index', async (req, res) => {
+  try { res.json({ items: await require('../services/team/brain').forget(req.params.index) }); } catch (err) { fail(res, err); }
 });
 
 // ── The live standup call ───────────────────────────────────────────

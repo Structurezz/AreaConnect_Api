@@ -12,7 +12,7 @@ const AgentTask = require('../../models/AgentTask');
 const Article = require('../../models/Article');
 const SocialPost = require('../../models/SocialPost');
 const Prospect = require('../../models/Prospect');
-const { think, isAiConfigured, COMPANY } = require('./brain');
+const { think, investigate, isAiConfigured, COMPANY, remember } = require('./brain');
 const { isGenericEmail } = require('../../utils/emailQuality');
 
 const DAY = 864e5;
@@ -133,9 +133,11 @@ async function audit(ctx, input = {}) {
   const m = await ctx.metrics();
   let res = null;
   if (isAiConfigured()) {
-    res = await think(`${COMPANY}
+    const prompt = `${COMPANY}
 
-You are Funmi, AreaConnector's quality lead. Audit the team's last 24 hours honestly and thoroughly: is each agent's work correct, on THE PLAN, and actually moving the goal (25 paying Lagos estates)? Name what is wrong, not just what was done.${input.focus ? ` Michael asked you to look closely at: ${input.focus}.` : ''}
+You are Funmi, AreaConnector's quality lead. ${funmi.expertise}
+
+Audit the team's last 24 hours honestly and thoroughly. Don't trust the summaries: use the tools to check the real work (emails sent and held, replies in the pipeline, article views, post engagement, failures). is each agent's work correct, on THE PLAN, and actually moving the goal (25 paying Lagos estates)? Name what is wrong, not just what was done.${input.focus ? ` Michael asked you to look closely at: ${input.focus}.` : ''}
 
 Numbers: ${require('./metrics').brief(m)}
 
@@ -144,7 +146,12 @@ ${facts}
 Give every agent a grade (A–E) and one concrete fix. Where a fix is a job, add it as an action from this list only (0–3 actions):
 ${assignableList()}
 
-Return ONLY JSON: {"headline": string, "grades": [{"agent": string, "grade": string, "note": string, "fix": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}]}`, { temperature: 0.3 }).catch(() => null);
+Also list lasting lessons the team should remember from today (0–3, each a self-contained rule, e.g. "Pitches to security companies get no replies; lead with guard accountability instead"), with the agent it applies to.
+
+Return ONLY JSON: {"headline": string, "grades": [{"agent": string, "grade": string, "note": string, "fix": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}], "lessons": [{"text": string, "agent": string}]}`;
+    res = (await investigate(prompt, { temperature: 0.3, timeoutMs: 150_000, rounds: 5 }).catch(() => null))?.answer
+      || await think(prompt, { temperature: 0.3, smart: true }).catch(() => null);
+    if (res?.lessons?.length) await remember(res.lessons.map((l) => ({ text: l.text, agent: AGENTS.some((a) => a.key === l.agent) ? l.agent : null })), 'funmi').catch(() => {});
   }
   const grades = (res?.grades || []).filter((g) => AGENTS.some((a) => a.key === g.agent));
   if (!grades.length) {
@@ -161,6 +168,7 @@ Return ONLY JSON: {"headline": string, "grades": [{"agent": string, "grade": str
 const funmi = {
   key: 'funmi', name: 'Funmi', role: 'Quality lead', color: '#e11d48',
   mission: 'Checks everything the team does: reads every email before it goes out, reviews articles and posts, chases failures, and grades the team every evening.',
+  expertise: `How you work: you're a sceptical, fair quality lead. You check claims against the facts and the data, not against what people say they did. You look for the root cause, not the symptom (a failing job, a message that gets no replies, an article nobody reads), and you name the one fix that matters most. You protect the brand: nothing goes out that is wrong, generic, pushy or embarrassing, and nothing goes to the wrong person. You praise what works with evidence, push back on bad ideas even from Michael (politely, with reasons), and you keep the team honest about the goal.`,
   jobs: [
     { key: 'qa-sweep', title: 'Check the last hour\'s work', every: 60, run: sweep },
     { key: 'qa-audit', title: 'Audit the team\'s day', at: ['17:30'], assignable: true, inputs: 'focus (optional: what to look at closely)', run: audit },

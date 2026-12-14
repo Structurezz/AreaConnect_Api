@@ -83,7 +83,7 @@ ${M.brief(m)}
 The team's last 24 hours:
 ${factsFor(work)}
 
-Return ONLY JSON: {"headline": string (the single most important thing, one sentence), "sections": [{"agent": "${AGENTS.map((a) => a.key).join('"|"')}", "did": [string], "plan": [string], "numbers": [string], "blockers": [string]}]} with one section per agent, 2–4 short bullets each (blockers may be empty).`, { temperature: 0.5 }).catch(() => null);
+Return ONLY JSON: {"headline": string (the single most important thing, one sentence), "sections": [{"agent": "${AGENTS.map((a) => a.key).join('"|"')}", "did": [string], "plan": [string], "numbers": [string], "blockers": [string]}]} with one section per agent, 2–4 short bullets each (blockers may be empty).`, { temperature: 0.5, smart: true }).catch(() => null);
   }
   const sections = AGENTS.map((a) => {
     const s = (r?.sections || []).find((x) => x.agent === a.key);
@@ -175,7 +175,7 @@ ${assignableList()}
 
 Each action's title says exactly what and why in one line (e.g. "Find estate managers in Lekki and Ajah: Lagos sends most of our visitors"), never just the job's name, and its input fills in the specifics.
 
-Return ONLY JSON: {"headline": string, "transcript": [{"agent": "${AGENTS.map((a) => a.key).join('"|"')}", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}], "hires": [{"parent": string, "name": string (2–3 words, e.g. "Lekki scout"), "role": string (one line), "job": string, "focus": string, "everyHours": number (3–24), "why": string}]}`, { temperature: 0.8 }).catch(() => null);
+Return ONLY JSON: {"headline": string, "transcript": [{"agent": "${AGENTS.map((a) => a.key).join('"|"')}", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}], "hires": [{"parent": string, "name": string (2–3 words, e.g. "Lekki scout"), "role": string (one line), "job": string, "focus": string, "everyHours": number (3–24), "why": string}]}`, { temperature: 0.8, smart: true }).catch(() => null);
   }
   const transcript = (r?.transcript || []).filter((l) => byKey[l.agent] && l.text).map((l) => ({ agent: l.agent, text: String(l.text).slice(0, 600) }));
   if (!transcript.length) {
