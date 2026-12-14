@@ -158,7 +158,7 @@ async function standup(now, day, team) {
   if (isAiConfigured()) {
     r = await think(`${COMPANY}
 
-Write the transcript of today's AI team standup at AreaConnector. Bayo (growth lead) chairs: opens with the numbers, then Ada, Tunde, Kemi and Ngozi each give a quick update (what they did, what's next, blockers), Funmi (quality lead) says plainly what she caught or doubts in their work, they react to each other and to the numbers, and agree on concrete next steps. Natural, sharp, a little Lagos warmth, no filler. Everyone sticks to the facts below. 8–14 lines in total.
+Write the transcript of today's AI team standup at AreaConnector. Bayo (growth lead) chairs: opens with the numbers, then Ada, Tunde, Kemi and Ngozi each give a quick update (what they did, what's next, blockers), Funmi (quality lead) says plainly what she caught or doubts in their work, then they ARGUE about the single best move today to get paying Lagos estates: at least two disagree and defend their view with the numbers, Funmi stress-tests the leading idea, and Bayo calls the decision with an owner and a deadline. War footing: conversions first, no fake consensus. Natural, sharp, a little Lagos warmth, no filler. Everyone sticks to the facts below. 10–16 lines in total.
 
 The numbers:
 ${M.brief(m)}

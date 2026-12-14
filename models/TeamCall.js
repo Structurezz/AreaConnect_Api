@@ -6,11 +6,13 @@ const mongoose = require('mongoose');
 const teamCallSchema = new mongoose.Schema({
   status: { type: String, enum: ['live', 'ended'], default: 'live', index: true },
   startedBy: String,
+  members: [String],                     // agents on the call (all of them by default)
   transcript: [{
     agent: String,                       // an agent key, or 'you'
     to: String,                          // who Michael addressed ('team' or an agent)
     text: String,
     checked: [String],                   // what the agents looked up before answering
+    kind: String,                        // in a debate: position | challenge | rebuttal | decision
     at: { type: Date, default: Date.now },
   }],
   proposals: [{
@@ -19,6 +21,10 @@ const teamCallSchema = new mongoose.Schema({
     by: String,                          // the agent who proposed it
     status: { type: String, enum: ['proposed', 'started', 'skipped'], default: 'proposed' },
     task: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentTask' },
+  }],
+  decisions: [{                          // what a debate settled
+    topic: String, summary: String, why: String, owner: String, metric: String, deadline: String,
+    at: { type: Date, default: Date.now },
   }],
   headline: String,                      // the wrap-up, one line
   ai: { type: Boolean, default: false },

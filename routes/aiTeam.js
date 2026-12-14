@@ -356,7 +356,7 @@ const teamCtx = () => ({ log: R.log, handoff: R.handoff });
 
 router.get('/calls', async (req, res) => {
   try {
-    const rows = await TeamCall.find({}).sort({ createdAt: -1 }).limit(20).select('status headline startedBy createdAt endedAt proposals transcript').lean();
+    const rows = await TeamCall.find({}).sort({ createdAt: -1 }).limit(20).select('status headline startedBy members createdAt endedAt proposals transcript decisions').lean();
     res.set('Cache-Control', 'no-store').json({ items: rows.map((c) => ({ ...c, transcript: undefined, lines: c.transcript.length, questions: c.transcript.filter((l) => l.agent === 'you').length, started: c.proposals.filter((p) => p.status === 'started').length, proposals: undefined })) });
   } catch (err) { fail(res, err); }
 });
@@ -370,8 +370,12 @@ router.get('/calls/:id', async (req, res) => {
 // Join: rejoins a call started in the last hour, else starts a new one.
 router.post('/calls', async (req, res) => {
   try {
-    const live = req.body?.fresh ? null : await TeamCall.findOne({ status: 'live', createdAt: { $gte: new Date(Date.now() - 36e5) } }).sort({ createdAt: -1 });
-    res.json({ call: live || await Call.start(who(req)), rejoined: Boolean(live) });
+    const all = AGENTS.map((a) => a.key);
+    const members = Array.isArray(req.body?.members) && req.body.members.length ? all.filter((k) => req.body.members.includes(k)) : all;
+    // Rejoin a call from the last hour with the same people.
+    const live = req.body?.fresh ? null : (await TeamCall.find({ status: 'live', createdAt: { $gte: new Date(Date.now() - 36e5) } }).sort({ createdAt: -1 }).limit(10))
+      .find((c) => [...(c.members?.length ? c.members : all)].sort().join() === [...members].sort().join());
+    res.json({ call: live || await Call.start(who(req), members), rejoined: Boolean(live) });
   } catch (err) { fail(res, err); }
 });
 router.post('/calls/:id/say', async (req, res) => {
@@ -380,6 +384,12 @@ router.post('/calls/:id/say', async (req, res) => {
     if (!text) return res.status(400).json({ message: 'Say something' });
     const out = await Call.reply(req.params.id, text, req.body?.to);
     res.json({ lines: out.lines, proposals: out.proposals, call: out.call });
+  } catch (err) { fail(res, err); }
+});
+router.post('/calls/:id/debate', async (req, res) => {
+  try {
+    const out = await Call.debate(req.params.id, req.body?.topic);
+    res.json({ lines: out.lines, decision: out.decision, proposals: out.proposals, call: out.call });
   } catch (err) { fail(res, err); }
 });
 router.post('/calls/:id/proposals/:pid', async (req, res) => {

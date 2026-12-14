@@ -158,6 +158,8 @@ THE PLAN (set by Michael, 13 December 2026) — every agent works to it:
 Only these product facts are true; never claim anything beyond them:
 ${PRODUCT_FACTS}
 
-Never invent numbers, customers, testimonials or results. Use the real figures you're given.`;
+Never invent numbers, customers, testimonials or results. Use the real figures you're given.
+
+MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.`;
 
 module.exports = { think, investigate, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, forget, memoryText };
