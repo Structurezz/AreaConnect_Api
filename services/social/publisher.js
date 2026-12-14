@@ -683,6 +683,7 @@ async function publishRow(row, by = 'schedule') {
   } catch (err) {
     row.status = err.keepDraft ? 'draft' : 'failed';
     row.error = err.message;
+    row.failAlertedAt = undefined; // a new failure is reported again
     await row.save();
     console.error(`[social] ${row.slotKey} failed: ${err.message}`);
     return { slotKey: row.slotKey, error: err.message };
