@@ -31,7 +31,7 @@ const parseJson = (raw) => {
 };
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini took too long')), ms))]);
 
-async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false, smart = false, thinking } = {}) {
+async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false, smart = false, thinking, memory = true } = {}) {
   const run = async (modelName, ms) => {
     const model = getClient().getGenerativeModel({
       model: modelName,
@@ -41,7 +41,7 @@ async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = f
     let lastErr;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const res = await withTimeout(model.generateContent(`${await memoryText()}${prompt}`), ms);
+        const res = await withTimeout(model.generateContent(`${memory ? await memoryText() : ""}${prompt}`), ms);
         return parseJson(res.response.text());
       } catch (err) {
         lastErr = err;
@@ -128,19 +128,50 @@ async function getMemory() {
   memCache = { at: Date.now(), rows: (await AppConfig.findOne({ key: MEMORY_KEY }).lean())?.value || [] };
   return memCache.rows;
 }
+// A new rule replaces an older one that says nearly the same (newest wins),
+// so the memory never fills with copies or keeps a rule Michael overturned.
+// Chit-chat ("Michael: how far") isn't a rule and isn't kept.
 async function remember(items, by) {
   const AppConfig = require('../../models/AppConfig');
-  const rows = await getMemory();
-  const seen = new Set(rows.map((r) => r.text.toLowerCase()));
+  const { similarity } = require('./similar');
+  let rows = [...await getMemory()];
   const fresh = (Array.isArray(items) ? items : [items])
     .map((x) => (typeof x === 'string' ? { text: x } : x))
-    .filter((x) => x?.text && !seen.has(String(x.text).toLowerCase()))
+    .filter((x) => x?.text && String(x.text).replace(/^Michael:\s*/i, '').split(/\s+/).length >= 5)
     .map((x) => ({ text: String(x.text).slice(0, 300), agent: x.agent || null, by, at: new Date() }));
   if (!fresh.length) return rows;
-  const next = [...rows, ...fresh].slice(-40);
+  for (const f of fresh) {
+    rows = rows.filter((r) => similarity(r.text, f.text) < 0.5);
+    rows.push(f);
+  }
+  const next = rows.slice(-40);
   await AppConfig.updateOne({ key: MEMORY_KEY }, { $set: { value: next } }, { upsert: true });
   memCache = { at: Date.now(), rows: next };
   return next;
+}
+
+// Rewrite the whole memory as a short, consistent rulebook: merge repeats,
+// newest wins where rules conflict, drop chit-chat and finished one-offs.
+async function consolidate({ dryRun = false } = {}) {
+  const AppConfig = require('../../models/AppConfig');
+  const rows = await getMemory();
+  if (rows.length < 6 || !isAiConfigured()) return rows;
+  const r = await think(`${COMPANY}
+
+This is the AI team's memory: rules and lessons from Michael (the founder), calls and audits, oldest first.
+${rows.map((x, i) => `${i + 1}. [${x.at ? new Date(x.at).toISOString().slice(0, 16) : '?'}${x.agent ? ` · ${x.agent}` : ''} · by ${x.by || '?'}] ${x.text}`).join('\n')}
+
+Rewrite it as a clean rulebook of at most 20 rules:
+- merge rules that say the same thing into one;
+- where two rules conflict, the NEWER one wins and the older is dropped (e.g. a later order to post again overrides an earlier pause);
+- drop chit-chat, questions and one-off requests that are already done;
+- each rule is one self-contained sentence, tagged with the agent it applies to (or null for everyone).
+Return ONLY JSON: {"rules": [{"text": string, "agent": "bayo"|"ada"|"tunde"|"kemi"|"ngozi"|"funmi"|null}]}`, { temperature: 0.1, smart: true, memory: false }).catch(() => null);
+  const rules = (r?.rules || []).filter((x) => x?.text).slice(0, 20).map((x) => ({ text: String(x.text).slice(0, 300), agent: x.agent || null, by: 'consolidated', at: new Date() }));
+  if (rules.length < 3 || dryRun) return rules.length < 3 ? rows : rules;
+  await AppConfig.updateOne({ key: MEMORY_KEY }, { $set: { value: rules } }, { upsert: true });
+  memCache = { at: Date.now(), rows: rules };
+  return rules;
 }
 async function forget(index) {
   const AppConfig = require('../../models/AppConfig');
@@ -173,4 +204,4 @@ Never invent numbers, customers, testimonials or results. Use the real figures y
 
 MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.`;
 
-module.exports = { think, investigate, transcribe, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, forget, memoryText };
+module.exports = { think, investigate, transcribe, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, consolidate, forget, memoryText };

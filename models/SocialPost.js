@@ -50,7 +50,12 @@ const socialPostSchema = new mongoose.Schema({
     postUrl:  String,
     postedAt: Date,
     error:    String,
+    likes:    Number,           // read back from Instagram (refreshEngagement)
+    comments: Number,
+    checkedAt: Date,
   },
+  captionBy: String,            // 'ada' when Ada wrote it
+  vetted: { by: String, ok: Boolean, why: String, at: Date }, // Funmi's sign-off
   // Reactions / comments / shares, read back from Facebook after posting.
   engagement: { reactions: Number, comments: Number, shares: Number, checkedAt: Date },
 }, { timestamps: true, collection: 'socialposts' });

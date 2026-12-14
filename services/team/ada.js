@@ -122,6 +122,45 @@ Return ONLY JSON: {"trend": string (what's trending and why it's safe), "format"
   return finishPost(ctx, composed, { postAs: 'image', what: `trend post (“${idea.headline.slice(0, 60)}”)` });
 }
 
+// ── Ada writes every caption ────────────────────────────────────────
+// Scheduled posts start from a factual template; before anything goes out
+// Ada rewrites it the way the best social media manager would, knowing
+// what she posted lately (never the same opener twice) and what worked.
+const HOOK_BANS = /season.?s greetings|from all of us|we are excited|introducing|did you know\?|in today.?s world|look no further/i;
+async function writeCaption(row, { note } = {}) {
+  if (!isAiConfigured()) return row.caption;
+  const recent = await SocialPost.find({ _id: { $ne: row._id }, createdAt: { $gte: new Date(Date.now() - 14 * DAY) }, status: { $in: ['posted', 'draft', 'posting'] } })
+    .sort({ createdAt: -1 }).limit(25).select('caption engagement instagram.likes instagram.comments status').lean();
+  const firstLine = (c) => String(c || '').split('\n').find((l) => l.trim()) || '';
+  const score = (r) => (r.engagement?.reactions || 0) + (r.instagram?.likes || 0) + 3 * ((r.engagement?.comments || 0) + (r.instagram?.comments || 0));
+  const best = recent.filter((r) => r.status === 'posted' && score(r) > 0).sort((a, b) => score(b) - score(a)).slice(0, 4);
+  const original = String(row.caption || '');
+  const link = (original.match(/https?:\/\/\S+/) || [])[0] || '';
+  const tags = (original.match(/(^|\s)#\w+/g) || []).map((t) => t.trim()).slice(0, 6).join(' ');
+  const what = row.idea?.headline || row.spec?.head || row.topic || row.format;
+  const r = await think(`${COMPANY}
+
+You are Ada, the best social media manager in the world, writing for AreaConnector's Instagram (Lagos estates, gates, visitors, levies, neighbours). ${require('./agents').byKey.ada.expertise}
+
+The post: a ${row.postAs === 'video' ? 'Reel' : 'picture'} (${row.format}${row.topic ? `: ${row.topic}` : ''}) about "${what}".
+The facts you may use (the only product claims allowed; don't add features, prices or numbers):
+"""${original.replace(/https?:\/\/\S+/g, '').replace(/(^|\s)#\w+/g, '').slice(0, 1500)}"""
+${note ? `\nFunmi (quality) sent your last version back: "${note}". Fix that.\n` : ''}
+Openers used in the last two weeks (never reuse or echo one):
+${recent.map((x) => `- ${firstLine(x.caption).slice(0, 90)}`).join('\n') || '- none'}
+${best.length ? `\nWhat got the most engagement lately (learn from the angle, don't copy):\n${best.map((x) => `- ${firstLine(x.caption).slice(0, 90)} (score ${score(x)})`).join('\n')}` : ''}
+
+Write the caption like a world-class operator, not a brochure:
+- Line 1 is a scroll-stopping hook under 80 characters: a specific, relatable Lagos estate moment, tension or bold claim. Never a greeting, never "Season's greetings", "from all of us", "Did you know", "Introducing" or a feature name.
+- Then 1–3 short lines: one idea only, the payoff for the reader (a manager, resident or guard), in natural Naija-smart English with personality. No bullet lists of features; at most 3 emoji in total.
+- End with ONE clear next step: a question that invites comments, or "link in bio" for a free trial or demo.
+- Perfect spelling and grammar. Under 600 characters before the link.
+Return ONLY JSON: {"caption": string (no links, no hashtags), "hook": string (line 1)}`, { temperature: 0.85, smart: true, timeoutMs: 60_000 }).catch(() => null);
+  const body = String(r?.caption || '').replace(/https?:\/\/\S+/g, '').replace(/(^|\s)#\w+/g, '').trim();
+  if (!body || HOOK_BANS.test(firstLine(body))) return original;
+  return `${body}${link ? `\n\n👉 ${link}` : ''}${tags ? `\n\n${tags}` : ''}`;
+}
+
 // ── Comments ────────────────────────────────────────────────────────
 const PERM_KEY = 'team.ada.commentPermission';
 async function community(ctx) {
@@ -201,4 +240,4 @@ async function dedupeDrafts(ctx) {
   return removed;
 }
 
-module.exports = { socialPost, trendPost, community, dedupeDrafts, publishNow };
+module.exports = { socialPost, trendPost, community, dedupeDrafts, publishNow, writeCaption, HOOK_BANS };

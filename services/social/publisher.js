@@ -132,10 +132,10 @@ function planSlot(slotIdx, now = new Date()) {
     }
     case 'sector':
       if (wd === 4) return { format: 'pricing', topic: 'plans', postAs: 'image' };
-      // Estates every other day (the plan: win Lagos estates first); the
-      // other solutions take turns on the days between.
+      // The plan is Lagos estates first: the estate solution every other
+      // day, an estate feature on the days between (no other sectors).
       if (d % 2 === 0) return { format: 'sector', topic: 'estate', postAs: 'image' };
-      { const others = C.SECTORS.filter((s) => s.key !== 'estate'); return { format: 'sector', topic: others[Math.floor(d / 2) % others.length].key, postAs: 'image' }; }
+      return { format: 'feature', topic: F[(d * 3 + 3) % F.length].key, postAs: 'image' };
     case 'tip':     return { format: 'tip', topic: C.TIP_CATEGORIES[d % C.TIP_CATEGORIES.length].toLowerCase(), postAs: 'video' };
     case 'fun':     return { format: 'fun', topic: C.FUN_ORDER[d % C.FUN_ORDER.length], postAs: 'image' };
     case 'article': return { format: 'article', topic: 'latest', postAs: 'image', fallback: feature(2) };
@@ -151,11 +151,10 @@ function seasonal(now, slotTime) {
   const { month, day } = lagosDate(now);
   if (month === '10' && day === '01') return { greeting: 'Happy Independence Day', captionGreeting: 'Happy Independence Day, Nigeria! 🇳🇬💚', accent: '#16a34a' };
   if (month === '01' && day === '01') return { greeting: 'Happy New Year', captionGreeting: 'Happy New Year from all of us at AreaConnector 🎉', festive: true };
-  if (month === '12' && (!slotTime || slotTime < '12:00')) {
-    return day === '25'
-      ? { greeting: 'Merry Christmas', captionGreeting: 'Merry Christmas from all of us at AreaConnector 🎄', festive: true, accent: '#dc2626' }
-      : { greeting: 'Season’s greetings', captionGreeting: 'Season’s greetings from all of us at AreaConnector 🎄', festive: true };
-  }
+  // Christmas Day gets a greeting (first post only); the rest of December
+  // just looks festive. A greeting on every post read as a template.
+  if (month === '12' && day === '25' && (!slotTime || slotTime < '12:00')) return { greeting: 'Merry Christmas', captionGreeting: 'Merry Christmas from all of us at AreaConnector 🎄', festive: true, accent: '#dc2626' };
+  if (month === '12') return { festive: true };
   return null;
 }
 
@@ -481,6 +480,11 @@ async function prepareSlot(slot, { wait = false } = {}) {
     if (err.code === 11000) return null; // prepared meanwhile
     throw err;
   }
+  try {
+    row.caption = await require('../team/ada').writeCaption(row);
+    row.captionBy = 'ada';
+    await row.save();
+  } catch (err) { console.warn(`[social] Ada couldn't write ${row.slotKey}: ${err.message}`); }
   if (wait) await renderRow(row); else renderLater(row);
   return row;
 }
@@ -605,6 +609,42 @@ async function publishInstagram(row) {
   return row.instagram;
 }
 
+// The Instagram account must answer before we spend a post on it (a wrong
+// INSTAGRAM_USER_ID failed a whole evening of posts one by one).
+let igOk = { at: 0, error: null };
+async function instagramReady() {
+  if (Date.now() - igOk.at < 20 * 6e4) { if (igOk.error) throw igOk.error; return; }
+  try {
+    await ig.igGet(await ig.instagramUserId(), 'id,username');
+    igOk = { at: Date.now(), error: null };
+  } catch (err) {
+    const e = Object.assign(new Error(`Instagram account can't be reached, so nothing was posted (check INSTAGRAM_USER_ID and the token on the server): ${err.message}`), { keepDraft: true });
+    igOk = { at: Date.now(), error: e };
+    require('../team/runner').log('ada', 'alert', e.message.slice(0, 400)).catch(() => {});
+    throw e;
+  }
+}
+
+// Ada writes the caption (scheduled posts start from a template) and Funmi
+// signs it off. A weak post goes back to Ada once; still not right → held
+// for Michael. Returns why it was held, or null. Michael's own edited
+// captions go out as he wrote them.
+async function vet(row, by) {
+  if (row.captionEdited) return null;
+  const Ada = require('../team/ada');
+  const Q = require('../team/qa');
+  if (by === 'schedule' && row.captionBy !== 'ada' && !/Ada/.test(row.editedBy || '')) { row.caption = await Ada.writeCaption(row); row.captionBy = 'ada'; }
+  let v = await Q.vetPost(row);
+  if (!v.ok && v.fixable) {
+    row.caption = await Ada.writeCaption(row, { note: v.why });
+    row.captionBy = 'ada';
+    v = await Q.vetPost(row);
+  }
+  if (v.ok && v.caption) row.caption = v.caption;
+  row.vetted = { by: 'Funmi', ok: v.ok, why: v.why, at: new Date() };
+  return v.ok ? null : v.why;
+}
+
 // Post a draft now. `row` must already be claimed (status "posting").
 async function publishRow(row, by = 'schedule') {
   try {
@@ -617,6 +657,14 @@ async function publishRow(row, by = 'schedule') {
     const idx = dailySlots().indexOf(row.slotTime);
     if (idx >= 0 && row.format !== 'article' && planSlot(idx, row.scheduledFor).format === 'article' && !row.captionEdited && !Object.keys(row.design || {}).length && await pickArticle()) {
       await redrawPost(row, { format: 'article', keepWords: false });
+    }
+    if (want.includes('instagram') && row.instagram?.status !== 'posted') await instagramReady();
+    const held = await vet(row, by);
+    if (held) {
+      Object.assign(row, { status: 'draft', error: `Held by Funmi: ${held}` });
+      await row.save();
+      require('../team/runner').log('funmi', 'alert', `Held a ${row.format} post (${row.slotTime || 'one-off'}): ${held}. It's in Social posts for you.`).catch(() => {});
+      return { slotKey: row.slotKey, error: row.error, held: true };
     }
     await ensureRendered(row);
     if (want.includes('facebook') && !row.postId) {
@@ -633,7 +681,7 @@ async function publishRow(row, by = 'schedule') {
     await row.save();
     return { slotKey: row.slotKey, postUrl: row.postUrl, instagram: row.instagram?.postUrl || row.instagram?.error };
   } catch (err) {
-    row.status = 'failed';
+    row.status = err.keepDraft ? 'draft' : 'failed';
     row.error = err.message;
     await row.save();
     console.error(`[social] ${row.slotKey} failed: ${err.message}`);
@@ -677,7 +725,23 @@ async function runDailySlot(slotIdx, slotTime, now = new Date()) {
 
 // Reactions, comments and shares for the last two weeks of Facebook posts.
 async function refreshEngagement({ days = 14 } = {}) {
-  if (!fb.isFacebookConfigured()) return { skipped: 'Facebook not connected' };
+  // Instagram likes and comments, so Ada can learn what works.
+  let igUpdated = 0;
+  if (ig.isInstagramEnabled()) {
+    const igRows = await SocialPost.find({ 'instagram.status': 'posted', 'instagram.postId': { $exists: true }, 'instagram.postedAt': { $gte: new Date(Date.now() - days * 864e5) } });
+    for (const row of igRows) {
+      try {
+        const m = await ig.igGet(row.instagram.postId, 'like_count,comments_count');
+        row.instagram.likes = m.like_count || 0;
+        row.instagram.comments = m.comments_count || 0;
+        row.instagram.checkedAt = new Date();
+        row.markModified('instagram');
+        await row.save();
+        igUpdated++;
+      } catch (err) { console.warn(`[social] Instagram engagement for ${row.instagram.postId}: ${err.message}`); }
+    }
+  }
+  if (!fb.isFacebookConfigured()) return { igUpdated, skipped: 'Facebook not connected' };
   const rows = await SocialPost.find({ status: 'posted', postId: { $exists: true }, postedAt: { $gte: new Date(Date.now() - days * 864e5) } });
   let updated = 0;
   let needsPermission = false;
@@ -693,7 +757,7 @@ async function refreshEngagement({ days = 14 } = {}) {
     }
   }
   const followers = await fb.pageFollowers().catch(() => null);
-  return { updated, needsPermission, followers };
+  return { updated, igUpdated, needsPermission, followers };
 }
 
 // ── Scheduler ───────────────────────────────────────────────────────

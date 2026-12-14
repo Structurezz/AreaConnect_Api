@@ -115,6 +115,47 @@ Return ONLY JSON: {"ok": boolean, "why": string (short, only when not ok)}`, { t
   return res && res.ok === false ? { ok: false, why: String(res.why || 'Funmi wants you to read it').slice(0, 200) } : { ok: true };
 }
 
+// ── Funmi vets every post before it goes out ────────────────────────
+// { ok, why, fixable, caption? }. Hard rules first (cheap, certain), then a
+// close read. Small slips she corrects herself; a weak or repeated post goes
+// back to Ada (fixable); anything risky is held for Michael.
+async function vetPost(row) {
+  const SocialPost = require('../../models/SocialPost');
+  const { similarity } = require('./similar');
+  const { HOOK_BANS } = require('./ada');
+  const t = String(row.caption || '').trim();
+  const base = await reviewPublic(t, 'post', { fast: true });
+  if (!base.ok) return { ...base, fixable: true };
+  const first = (c) => (String(c || '').split('\n').find((l) => l.trim()) || '').trim();
+  if (HOOK_BANS.test(first(t))) return { ok: false, fixable: true, why: `Weak, generic opener ("${first(t).slice(0, 60)}")` };
+  if (row.format === 'sector' && row.topic && row.topic !== 'estate') return { ok: false, fixable: false, why: `Off the plan: a ${row.topic} post while we're winning Lagos estates` };
+  const recent = await SocialPost.find({ _id: { $ne: row._id }, createdAt: { $gte: new Date(Date.now() - 14 * DAY) }, status: { $in: ['posted', 'posting', 'draft'] } }).select('caption').lean();
+  const sameHook = recent.find((r) => similarity(first(r.caption), first(t)) >= 0.6);
+  if (sameHook) return { ok: false, fixable: true, why: `Opens like a recent post ("${first(sameHook.caption).slice(0, 60)}")` };
+  const sameBody = recent.find((r) => similarity(r.caption, t) >= 0.7);
+  if (sameBody) return { ok: false, fixable: true, why: 'Nearly the same as a post from the last two weeks' };
+  if (!isAiConfigured()) return { ok: true };
+  // Read it exactly as Instagram shows it (links become "link in bio").
+  const shown = require('../social/instagram').instagramCaption(t);
+  const res = await think(`${COMPANY}
+
+You are Funmi, AreaConnector's quality lead, and nothing goes on Instagram without your sign-off. Michael holds you responsible for every post. Read this caption exactly as followers will see it, like a sharp editor:
+
+"""${shown.slice(0, 2500)}"""
+
+(A question that invites comments plus "link in bio" is the normal pattern, not two competing calls to action.)
+Check: spelling and grammar (every word); claims not backed by the product (invented features, numbers, customers, prices); anything insensitive (tragedy, politics, religion, tribe) or mocking; does line 1 actually stop the scroll for a Lagos estate manager or resident; is there one clear next step.
+- If the only problems are small slips (typos, grammar, punctuation), fix them yourself and return the corrected caption with ok true.
+- If it's dull, generic, salesy or has no clear next step, return ok false, fixable true, and say exactly what to change.
+- If it's risky or makes an unsupported claim, return ok false, fixable false.
+Return ONLY JSON: {"ok": boolean, "fixable": boolean, "why": string (when not ok), "corrected": string|null (the full caption with slips fixed, links and hashtags kept)}`, { temperature: 0.1, timeoutMs: 40_000, smart: true }).catch(() => null);
+  if (!res) return { ok: true }; // she couldn't read it: the hard rules passed
+  // Her corrections are applied to the caption we store (links kept), only
+  // when she fixed slips in the version that still has its link.
+  if (res.ok) return { ok: true, caption: res.corrected && /https?:\/\//.test(res.corrected) === /https?:\/\//.test(t) && res.corrected.length > t.length * 0.6 ? String(res.corrected) : undefined };
+  return { ok: false, fixable: res.fixable !== false, why: String(res.why || 'Funmi wants another look').slice(0, 200) };
+}
+
 // ── Jobs ────────────────────────────────────────────────────────────
 async function sweep(ctx) {
   const since = new Date(+ctx.now - 65 * 6e4);
@@ -159,11 +200,18 @@ async function audit(ctx, input = {}) {
     return `## ${a.name} (${a.role})\nDone: ${mine.filter((t) => t.status === 'done').map((t) => t.summary).slice(0, 10).join(' | ') || 'nothing'}\nFailed: ${mine.filter((t) => t.status === 'failed').map((t) => `${t.title}: ${t.error}`).slice(0, 5).join(' | ') || 'none'}\nWaiting for Michael: ${mine.filter((t) => t.status === 'needs_approval').length}`;
   }).join('\n\n');
   const m = await ctx.metrics();
+  // Yesterday's fixes: did anyone actually do them?
+  const prev = await AgentTask.findOne({ agent: 'funmi', job: 'qa-audit', status: 'done', finishedAt: { $lt: new Date(+ctx.now - 2 * 36e5) } }).sort({ finishedAt: -1 }).select('result finishedAt').lean();
+  const prevFixes = (prev?.result?.grades || []).filter((g) => g.fix).map((g) => `- ${AGENTS.find((a) => a.key === g.agent)?.name || g.agent} (was ${g.grade}): ${g.fix}`).join('\n');
   let res = null;
   if (isAiConfigured()) {
     const prompt = `${COMPANY}
 
 You are Funmi, AreaConnector's quality lead. ${funmi.expertise}
+A grade nobody acts on is worthless: you are judged on whether the team actually gets better.${prevFixes ? `
+
+The fixes you set last time (${new Date(prev.finishedAt).toISOString().slice(0, 10)}). Check each one with the tools first: was it done? Someone who ignored a fix again gets an E and you say so plainly.
+${prevFixes}` : ''}
 
 Audit the team's last 24 hours honestly and thoroughly. Don't trust the summaries: use the tools to check the real work (emails sent and held, replies in the pipeline, article views, post engagement, failures). is each agent's work correct, on THE PLAN, and actually moving the goal (25 paying Lagos estates)? Name what is wrong, not just what was done.${input.focus ? ` Michael asked you to look closely at: ${input.focus}.` : ''}
 
@@ -189,7 +237,13 @@ Return ONLY JSON: {"headline": string, "grades": [{"agent": string, "grade": str
     }
   }
   grades.forEach((g) => ctx.log(['D', 'E'].includes(g.grade) ? 'alert' : 'insight', `Audit · ${AGENTS.find((a) => a.key === g.agent).name}: ${g.grade}. ${g.note}${g.fix ? ` Fix: ${g.fix}` : ''}`));
-  const made = await handoffs(ctx, res?.actions || [], 'funmi');
+  // Every D or E becomes work: the fix is logged as a task for that agent
+  // (they report to Bayo when it's done), and Bayo hears about it.
+  const fixes = grades.filter((g) => ['D', 'E'].includes(g.grade) && g.fix && g.agent !== 'funmi')
+    .map((g) => ({ agent: g.agent, job: 'agreed-task', title: `Fix from Funmi's audit (${g.grade}): ${g.fix}`.slice(0, 200), input: { brief: `Funmi graded your last 24 hours ${g.grade}: ${g.note} Fix: ${g.fix} Do the fix now, show the evidence, and say what you changed so it doesn't happen again.` } }));
+  const made = await handoffs(ctx, [...(res?.actions || []), ...fixes], 'funmi');
+  if (fixes.length) await require('./runner').log('bayo', 'alert', `Funmi's audit: ${fixes.map((f) => `${AGENTS.find((a) => a.key === f.agent).name} ${grades.find((g) => g.agent === f.agent).grade}`).join(', ')}. Fix tasks are logged; I'm holding each of them to it.`);
+  await require('./brain').consolidate().catch(() => {}); // keep the rulebook short and current
   return { summary: res?.headline ? `Daily audit: ${res.headline}` : `Daily audit: graded ${grades.length} agents`, result: { grades, actions: made } };
 }
 
@@ -203,4 +257,4 @@ const funmi = {
   ],
 };
 
-module.exports = { funmi, reviewEmails, reviewPublic, listKey, itemKey };
+module.exports = { funmi, reviewEmails, reviewPublic, vetPost, listKey, itemKey };
