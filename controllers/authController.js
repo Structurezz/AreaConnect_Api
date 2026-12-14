@@ -31,13 +31,15 @@ const COOKIE_OPTS = {
   maxAge: 30 * 24 * 60 * 60 * 1000,
 };
 
-// One refresh token per signed-in browser or device, so signing in on a
-// phone doesn't sign you out on the laptop. Keeps the newest 10.
+// One device at a time: signing in starts a new session (a new sid in the
+// access token and a new refresh token) and the previous device is signed
+// out on its next request (middleware/auth: SIGNED_IN_ELSEWHERE).
+const newSession = (user) => { user.sessionId = require('crypto').randomBytes(12).toString('hex'); return user.sessionId; };
 function addSession(user, token) {
   user.refreshToken = token;
-  user.refreshTokens = [...(user.refreshTokens || []).filter((t) => t !== token), token].slice(-10);
+  user.refreshTokens = [];
 }
-const hasSession = (user, token) => Boolean(token) && (user.refreshToken === token || (user.refreshTokens || []).includes(token));
+const hasSession = (user, token) => Boolean(token) && user.refreshToken === token;
 const tokenFrom = (req) => req.body?.refreshToken || req.cookies?.refreshToken;
 
 async function notifyManagersOfWaitingGuard(user, estate) {
@@ -88,7 +90,7 @@ exports.register = async (req, res) => {
       const estate = await Estate.create({ name: estateName, address: estateAddress, managerId: user._id, location, site: { type: normType(req.body.siteType) } });
       user.estateId = estate._id;
       user.managedEstates = [estate._id];
-      const accessToken = generateAccessToken(user._id, user.role, estate._id);
+      const accessToken = generateAccessToken(user._id, user.role, estate._id, newSession(user));
       const refreshToken = generateRefreshToken(user._id);
       addSession(user, refreshToken);
       await user.save();
@@ -177,7 +179,7 @@ exports.register = async (req, res) => {
       });
     }
 
-    const accessToken = generateAccessToken(user._id, user.role, user.estateId);
+    const accessToken = generateAccessToken(user._id, user.role, user.estateId, newSession(user));
     const refreshToken = generateRefreshToken(user._id);
     addSession(user, refreshToken);
     await user.save();
@@ -218,7 +220,7 @@ exports.login = async (req, res) => {
       return res.status(403).json({ success: false, code: 'NO_UNIT', message: await noUnitMessage(user) });
     }
 
-    const accessToken = generateAccessToken(user._id, user.role, user.estateId);
+    const accessToken = generateAccessToken(user._id, user.role, user.estateId, newSession(user));
     const refreshToken = generateRefreshToken(user._id);
 
     addSession(user, refreshToken);
@@ -267,7 +269,7 @@ exports.refresh = async (req, res) => {
       return res.status(403).json({ success: false, code: 'NO_UNIT', message: await noUnitMessage(user) });
     }
 
-    const accessToken = generateAccessToken(user._id, user.role, user.estateId);
+    const accessToken = generateAccessToken(user._id, user.role, user.estateId, user.sessionId);
     return res.json({ success: true, data: { accessToken } });
   } catch (err) {
     return res.status(401).json({ success: false, message: 'Refresh token expired' });
@@ -278,8 +280,7 @@ exports.logout = async (req, res) => {
   try {
     const token = tokenFrom(req);
     if (token) {
-      await User.updateOne({ refreshTokens: token }, { $pull: { refreshTokens: token } });
-      await User.updateOne({ refreshToken: token }, { $set: { refreshToken: null } });
+      await User.updateOne({ refreshToken: token }, { $set: { refreshToken: null, sessionId: null } });
     }
     res.clearCookie('refreshToken');
     return res.json({ success: true, message: 'Logged out' });
@@ -362,7 +363,7 @@ exports.switchEstate = async (req, res) => {
     await user.save();
 
     const estate = await Estate.findById(estateId).select('name estateCode logoUrl settings');
-    const accessToken = generateAccessToken(user._id, user.role, estateId);
+    const accessToken = generateAccessToken(user._id, user.role, estateId, user.sessionId);
 
     return res.json({ success: true, data: { accessToken, estate } });
   } catch (err) {
@@ -414,6 +415,7 @@ exports.changePassword = async (req, res) => {
     // Invalidate any outstanding refresh tokens — force relogin on other devices
     user.refreshToken = null;
     user.refreshTokens = [];
+    user.sessionId = null;
     await user.save();
     res.clearCookie('refreshToken');
 
@@ -557,6 +559,7 @@ exports.approvePasswordReset = async (req, res) => {
     user.mustChangePassword = true;
     user.refreshToken = null;
     user.refreshTokens = [];
+    user.sessionId = null;
     await user.save();
 
     request.status = 'approved';
@@ -664,6 +667,7 @@ exports.adminApprovePasswordReset = async (req, res) => {
     user.mustChangePassword = true;
     user.refreshToken = null;
     user.refreshTokens = [];
+    user.sessionId = null;
     await user.save();
 
     request.status = 'approved';

@@ -74,7 +74,8 @@ const userSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
   isDiscoverable: { type: Boolean, default: true },
   refreshToken: { type: String, default: null },
-  refreshTokens: { type: [String], default: [] }, // one per signed-in browser / device (max 10)
+  refreshTokens: { type: [String], default: [] }, // legacy (one session per user now)
+  sessionId: { type: String, default: null }, // the one signed-in device; tokens from any other are refused
   lastSeen: { type: Date, default: Date.now },
   walletBalance: { type: Number, default: 0 },
   // Prepaid credits for resident-to-resident calls (bought from AreaConnector).

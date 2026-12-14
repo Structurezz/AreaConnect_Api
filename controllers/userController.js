@@ -116,6 +116,7 @@ exports.adminResetPassword = async (req, res) => {
     user.mustChangePassword = true;
     user.refreshToken = null;
     user.refreshTokens = [];
+    user.sessionId = null;
     await user.save();
 
     // Email the user via the existing invite template so they get the temp pw.

@@ -37,6 +37,11 @@ const authenticate = async (req, res, next) => {
     if (!user || !user.isActive) {
       return res.status(401).json({ success: false, message: 'User not found or inactive' });
     }
+    // One device at a time: this token's session was replaced by a sign-in
+    // elsewhere (or a sign-out). Old tokens without a sid run out within 15 min.
+    if (decoded.sid && decoded.sid !== user.sessionId) {
+      return res.status(401).json({ success: false, code: 'SIGNED_IN_ELSEWHERE', message: 'You signed in on another device, so you were signed out here.' });
+    }
 
     req.user = user;
     // Non-estate sites: reword server messages ("unit" → "ward", …)

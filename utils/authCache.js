@@ -9,7 +9,7 @@ const SUB_TTL = 60 * 1000;
 const users = new Map();
 const subs = new Map();
 
-const AUTH_SELECT = '-passwordHash -refreshToken -profilePhoto -accountNumber -bankCode -bankName -accountName -paystackRecipientCode';
+const AUTH_SELECT = '-passwordHash -refreshToken -refreshTokens -profilePhoto -accountNumber -bankCode -bankName -accountName -paystackRecipientCode';
 
 async function user(id) {
   const key = String(id);

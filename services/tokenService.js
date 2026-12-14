@@ -1,8 +1,10 @@
 const jwt = require('jsonwebtoken');
 
-const generateAccessToken = (userId, role, estateId) => {
+// sid: the session (device) the token belongs to. Signing in elsewhere
+// replaces the user's session, and tokens with the old sid are refused.
+const generateAccessToken = (userId, role, estateId, sid) => {
   return jwt.sign(
-    { userId, role, estateId },
+    { userId, role, estateId, ...(sid ? { sid } : {}) },
     process.env.JWT_SECRET,
     { expiresIn: process.env.NODE_ENV === 'production' ? '15m' : '7d' }
   );
