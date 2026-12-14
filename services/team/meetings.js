@@ -158,7 +158,7 @@ async function standup(now, day, team) {
   if (isAiConfigured()) {
     r = await think(`${COMPANY}
 
-Write the transcript of today's AI team standup at AreaConnector. Bayo (growth lead) chairs: opens with the numbers, then Ada, Tunde, Kemi and Ngozi each give a quick update (what they did, what's next, blockers), react to each other and to the numbers, and agree on concrete next steps. Natural, sharp, a little Lagos warmth, no filler. Everyone sticks to the facts below. 8–14 lines in total.
+Write the transcript of today's AI team standup at AreaConnector. Bayo (growth lead) chairs: opens with the numbers, then Ada, Tunde, Kemi and Ngozi each give a quick update (what they did, what's next, blockers), Funmi (quality lead) says plainly what she caught or doubts in their work, they react to each other and to the numbers, and agree on concrete next steps. Natural, sharp, a little Lagos warmth, no filler. Everyone sticks to the facts below. 8–14 lines in total.
 
 The numbers:
 ${M.brief(m)}
@@ -175,7 +175,7 @@ ${assignableList()}
 
 Each action's title says exactly what and why in one line (e.g. "Find estate managers in Lekki and Ajah: Lagos sends most of our visitors"), never just the job's name, and its input fills in the specifics.
 
-Return ONLY JSON: {"headline": string, "transcript": [{"agent": "bayo"|"ada"|"tunde"|"kemi"|"ngozi", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}], "hires": [{"parent": string, "name": string (2–3 words, e.g. "Lekki scout"), "role": string (one line), "job": string, "focus": string, "everyHours": number (3–24), "why": string}]}`, { temperature: 0.8 }).catch(() => null);
+Return ONLY JSON: {"headline": string, "transcript": [{"agent": "${AGENTS.map((a) => a.key).join('"|"')}", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}], "hires": [{"parent": string, "name": string (2–3 words, e.g. "Lekki scout"), "role": string (one line), "job": string, "focus": string, "everyHours": number (3–24), "why": string}]}`, { temperature: 0.8 }).catch(() => null);
   }
   const transcript = (r?.transcript || []).filter((l) => byKey[l.agent] && l.text).map((l) => ({ agent: l.agent, text: String(l.text).slice(0, 600) }));
   if (!transcript.length) {
@@ -226,4 +226,4 @@ async function holdNow(kind, team) {
   return kind === 'morning' ? morning(now, lagosDay(now), team) : standup(now, lagosDay(now), team);
 }
 
-module.exports = { maybeHold, holdNow, lastDay };
+module.exports = { maybeHold, holdNow, lastDay, factsFor, instructions };

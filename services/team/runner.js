@@ -5,8 +5,10 @@
 //   - works through queued tasks (from the standup, other agents or the
 //     admin), each agent one task at a time, agents in parallel;
 //   - holds the morning report (07:00) and the standup (09:00), meetings.js.
-// Emails to people outside the company wait for approval in admin → AI team
-// unless that agent is on autopilot (settings).
+// Emails to people outside the company are read by Funmi (qa.js) first. On
+// autopilot (the default for sales and customer success) the ones she passes
+// go straight out and only the ones she doubts wait in admin → AI team;
+// with autopilot off the whole batch waits, with her notes.
 //
 // Env: TEAM_ENABLED=off stops it. TEAM_DAILY_PITCH_CAP (default 25).
 
@@ -20,7 +22,7 @@ const M = require('./metrics');
 const TZ = 'Africa/Lagos';
 const SETTINGS_KEY = 'team.settings';
 // ignoreEmails: our own addresses, so the team never emails us as a customer.
-const DEFAULTS = { autopilot: { tunde: false, ngozi: false }, paused: {}, reportTo: [], ignoreEmails: ['orizu1996@gmail.com', 'michael@greenerbooks.co.uk', 'michael@area-connector.com'] };
+const DEFAULTS = { autopilot: { tunde: true, ngozi: true }, paused: {}, reportTo: [], ignoreEmails: ['orizu1996@gmail.com', 'michael@greenerbooks.co.uk', 'michael@area-connector.com'] };
 
 const isEnabled = () => process.env.TEAM_ENABLED !== 'off' && process.env.NODE_ENV !== 'test';
 
@@ -36,6 +38,12 @@ let settings = { ...DEFAULTS };
 async function loadSettings() {
   const v = (await AppConfig.findOne({ key: SETTINGS_KEY }).lean())?.value || {};
   settings = { ...DEFAULTS, ...v, autopilot: { ...DEFAULTS.autopilot, ...(v.autopilot || {}) }, paused: { ...(v.paused || {}) } };
+  // Dec 2026: with Funmi checking every email, sales and customer success
+  // send without waiting. Switch autopilot on once for saved settings.
+  if (!v.qaGate) {
+    settings = { ...settings, autopilot: { ...settings.autopilot, tunde: true, ngozi: true }, qaGate: true };
+    await AppConfig.updateOne({ key: SETTINGS_KEY }, { $set: { value: settings } }, { upsert: true });
+  }
   return settings;
 }
 async function saveSettings(patch) {
@@ -43,6 +51,7 @@ async function saveSettings(patch) {
   const next = { ...settings };
   if (patch.autopilot) next.autopilot = { ...next.autopilot, ...patch.autopilot };
   if (patch.paused) next.paused = { ...next.paused, ...patch.paused };
+  next.qaGate = true;
   if (Array.isArray(patch.ignoreEmails)) next.ignoreEmails = patch.ignoreEmails.map((e) => String(e).trim().toLowerCase()).filter((e) => e.includes('@')).slice(0, 50);
   if (Array.isArray(patch.reportTo)) next.reportTo = patch.reportTo.map((e) => String(e).trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 5);
   await AppConfig.updateOne({ key: SETTINGS_KEY }, { $set: { value: next } }, { upsert: true });
@@ -108,15 +117,38 @@ async function runTask(task) {
     if (out.approval) {
       const auto = settings.autopilot?.[task.agent];
       Object.assign(task, { input: { ...(task.input || {}), ...out.approval }, summary: out.summary });
-      if (auto && job.approve) {
-        task.status = 'approved'; task.decidedBy = 'autopilot';
-        await task.save();
-        const done = await job.approve(ctx, task);
-        Object.assign(task, { status: 'done', summary: `${out.summary} → ${done.summary} (autopilot)`, result: done.result, finishedAt: new Date() });
-        await log(task.agent, 'done', task.summary, { task: task._id });
+      // Funmi reads the batch before anything goes out.
+      const qa = await require('./qa').reviewEmails(task, settings).catch((err) => ({ error: err.message }));
+      if (qa.error) await log('funmi', 'error', `Couldn't check ${agent.name}'s emails (${qa.error}), so they wait for you`, { task: task._id });
+      if (auto && job.approve && !qa.error) {
+        if (qa.hold.length) {
+          const held = await AgentTask.create({
+            agent: task.agent, job: task.job, title: `${task.title} (held by Funmi)`, source: 'agent', status: 'needs_approval',
+            sub: task.sub, subName: task.subName,
+            input: { ...task.input, [qa.key]: qa.hold.map((h) => h.item), qa: { heldBatch: true, notes: qa.notes, held: Object.fromEntries(qa.hold.map((h) => [require('./qa').itemKey(task.job, h.item), h.why])) } },
+            summary: `Funmi held ${qa.hold.length} of ${agent.name}'s email${qa.hold.length === 1 ? '' : 's'}: ${qa.hold[0].why}${qa.hold.length > 1 ? '…' : ''}`,
+          });
+          await log('funmi', 'alert', `Held ${qa.hold.length} email${qa.hold.length === 1 ? '' : 's'} from ${agent.name} for you to read: ${[...new Set(qa.hold.map((h) => h.why))].slice(0, 2).join('; ')}`, { task: held._id });
+        }
+        task.input = { ...task.input, [qa.key]: qa.pass, qa: { notes: qa.notes, passed: qa.pass.length, held: qa.hold.length } };
+        task.markModified('input');
+        if (!qa.pass.length) {
+          Object.assign(task, { status: 'done', summary: `${out.summary} → all held by Funmi for your OK`, finishedAt: new Date() });
+        } else {
+          await log('funmi', 'done', `Checked ${agent.name}'s batch: ${qa.pass.length} ready to go${qa.hold.length ? `, ${qa.hold.length} held` : ''}`, { task: task._id });
+          task.status = 'approved'; task.decidedBy = 'autopilot (checked by Funmi)';
+          await task.save();
+          const done = await job.approve(ctx, task);
+          Object.assign(task, { status: 'done', summary: `${out.summary} → ${done.summary} (checked by Funmi)`, result: { ...done.result, qa: task.input.qa }, finishedAt: new Date() });
+          await log(task.agent, 'done', task.summary, { task: task._id });
+        }
       } else {
+        if (!qa.error) {
+          task.input = { ...task.input, qa: { notes: qa.notes, held: Object.fromEntries(qa.hold.map((h) => [require('./qa').itemKey(task.job, h.item), h.why])) } };
+          task.markModified('input');
+        }
         task.status = 'needs_approval';
-        await log(task.agent, 'alert', `Needs your OK: ${task.subName ? `${task.subName}: ` : ''}${out.summary}`, { task: task._id });
+        await log(task.agent, 'alert', `Needs your OK: ${task.subName ? `${task.subName}: ` : ''}${out.summary}${qa.hold?.length ? ` (Funmi flagged ${qa.hold.length})` : ''}`, { task: task._id });
       }
     } else {
       Object.assign(task, { status: 'done', summary: out.summary || 'Done', result: out.result, finishedAt: new Date() });

@@ -1,12 +1,12 @@
-// The AI team: five agents, each with jobs that do real work on the
+// The AI team: six agents, each with jobs that do real work on the
 // platform. The runner (runner.js) runs scheduled jobs on time, Lagos time,
 // around the clock, plus anything the standup, another agent or the admin
 // asks for.
 //
 // A job: { key, title, at?: ['HH:MM'], every?: minutes, assignable?, run(ctx, input), approve?(ctx, task) }
 // run returns { summary, result?, approval? }. With `approval`, the task
-// waits in admin → AI team for a yes (unless the agent is on autopilot),
-// then approve() does it. Only emails to people outside the company wait.
+// is checked by Funmi (qa.js), then sent on autopilot or waits in admin → AI
+// team for a yes. Only emails to people outside the company are gated.
 //
 // ctx: { log(kind, text, data), metrics(), handoff(agent, job, title, input), settings, now }
 
@@ -19,6 +19,7 @@ const AgentTask = require('../../models/AgentTask');
 const AppConfig = require('../../models/AppConfig');
 const { think, isAiConfigured, COMPANY } = require('./brain');
 const M = require('./metrics');
+const { isGenericEmail } = require('../../utils/emailQuality');
 
 const DAY = 864e5;
 const SITE = 'https://area-connector.com';
@@ -123,6 +124,9 @@ const LAGOS_AREAS = ['Lekki', 'Ajah', 'Ikoyi', 'Victoria Island', 'Magodo', 'Gba
 
 // "Not Applicable", "N/A"… aren't people to write to.
 const realName = (n = '') => /[a-z]{2,}/i.test(n) && !/not applicable|^n\/?a$|unknown|^none$|^info$/i.test(String(n).trim());
+// People already sitting in a batch that waits for Michael (e.g. held by Funmi).
+const waitingIds = async (job) => new Set((await AgentTask.find({ agent: 'tunde', job, status: 'needs_approval' }).select('input').lean())
+  .flatMap((t) => (t.input?.prospects || t.input?.emails || []).map((e) => String(e.id))));
 const PITCH_CAP = () => Number(process.env.TEAM_DAILY_PITCH_CAP || 25);
 const tunde = {
   key: 'tunde', name: 'Tunde', role: 'Sales lead', color: '#f59e0b',
@@ -146,15 +150,49 @@ const tunde = {
       },
     },
     {
+      // A shared inbox (info@, contact@…) only gets a canned reply, so before
+      // each outreach run Tunde looks for the decision-maker's own address.
+      key: 'direct-emails', title: 'Find decision-makers\' own email addresses', at: ['09:50', '14:50', '19:50'], assignable: true, inputs: 'none',
+      async run(ctx) {
+        const todo = (await Prospect.find({ status: 'new', emailSentAt: null, directLookupAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(300).lean())
+          .filter((p) => isGenericEmail(p.email) && realName(p.name)).slice(0, 8);
+        if (!todo.length) return { summary: 'Every prospect waiting for a pitch has their own email address' };
+        if (!isAiConfigured()) return { summary: `${todo.length} prospects only have a shared inbox; skipped them (Gemini is off)` };
+        const found = await think(`${COMPANY}
+
+You are Tunde, AreaConnector's sales lead. For each person below we only have a shared company inbox, which gets generic replies. Search the web (company website team/contact pages, LinkedIn, press releases, directories, news interviews) for THIS PERSON'S OWN publicly listed email address.
+Rules: only an address you actually saw published for that person; never guess a pattern like firstname@domain; never return a shared inbox (info@, contact@, hello@, sales@, admin@, enquiries@, office@, support@…). If you can't find it, return an empty email.
+
+${todo.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company}${p.city ? ` (${p.city})` : ''}${p.website ? `, ${p.website}` : ''}. Shared inbox on file: ${p.email}`).join('\n')}
+
+Return ONLY JSON: [{"n": number, "email": string, "source": string (url where you saw it)}]`, { search: true, temperature: 0.2, timeoutMs: 120_000 }).catch(() => null);
+        const EMAIL_OK = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+        const upgraded = [];
+        for (const [i, p] of todo.entries()) {
+          const f = Array.isArray(found) ? found.find((x) => x.n === i + 1) : null;
+          const email = String(f?.email || '').trim().toLowerCase();
+          const set = { directLookupAt: new Date() };
+          if (EMAIL_OK.test(email) && !isGenericEmail(email) && f.source && !(await Prospect.exists({ email, _id: { $ne: p._id } }))) {
+            Object.assign(set, { email, notes: `${p.notes ? `${p.notes}\n` : ''}Own email found by Tunde (was ${p.email}): ${String(f.source).slice(0, 200)}` });
+            upgraded.push(`${p.name} (${p.company})`);
+          }
+          await Prospect.updateOne({ _id: p._id }, { $set: set });
+        }
+        if (upgraded.length) ctx.log('insight', `Found the decision-maker's own email for ${upgraded.join(', ')}. Their shared inboxes won't be used`);
+        return { summary: `Looked up ${todo.length} people we only had a shared inbox for: found ${upgraded.length} own address${upgraded.length === 1 ? '' : 'es'}${todo.length - upgraded.length ? `, ${todo.length - upgraded.length} won't be emailed` : ''}`, result: { upgraded } };
+      },
+    },
+    {
       key: 'outreach', title: 'Email new prospects', at: ['10:40', '15:40', '20:40'],
       async run(ctx) {
         const sentToday = await Prospect.countDocuments({ emailSentAt: { $gte: new Date(+ctx.now - DAY) } });
         const room = Math.max(0, PITCH_CAP() - sentToday);
         if (!room) return { summary: `Already emailed ${sentToday} prospects in 24 h (daily cap ${PITCH_CAP()})` };
-        const pending = await AgentTask.exists({ agent: 'tunde', job: 'outreach', status: 'needs_approval' });
+        const pending = await AgentTask.exists({ agent: 'tunde', job: 'outreach', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'An outreach batch is still waiting for your approval' };
+        const held = await waitingIds('outreach');
         // Lagos first (the plan), then everyone else; never government.
-        const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(room + 60).lean()).filter((p) => realName(p.name));
+        const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(room + 60).lean()).filter((p) => realName(p.name) && !isGenericEmail(p.email) && !held.has(String(p._id)));
         const isLagos = (p) => /lagos/i.test(p.state || '') || /lagos|lekki|ajah|ikoyi|victoria island|ikeja|magodo|gbagada|surulere|yaba/i.test(p.city || '');
         const list = [...fresh.filter(isLagos), ...fresh.filter((p) => !isLagos(p))].slice(0, room);
         if (!list.length) return { summary: 'No new prospects to email; the next search will find more' };
@@ -183,9 +221,10 @@ const tunde = {
     {
       key: 'follow-up', title: 'Follow up with prospects who went quiet', at: ['11:15'],
       async run(ctx) {
-        const pending = await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval' });
+        const pending = await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'Yesterday\'s follow-ups are still waiting for your approval' };
-        const due = await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null }).sort({ emailSentAt: 1 }).limit(10).lean();
+        const held = await waitingIds('follow-up');
+        const due = (await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null }).sort({ emailSentAt: 1 }).limit(20).lean()).filter((p) => !held.has(String(p._id)) && !isGenericEmail(p.email)).slice(0, 10);
         if (!due.length) return { summary: 'No one is due a follow-up today' };
         let emails;
         if (isAiConfigured()) {
@@ -412,13 +451,15 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
   ],
 };
 
-const AGENTS = [bayo, ada, tunde, kemi, ngozi];
+const { funmi } = require('./qa');
+const AGENTS = [bayo, ada, tunde, kemi, ngozi, funmi];
 
 // Sub-agents: which of its lead's jobs each may run, and how its focus (plain
 // words) becomes that job's input.
 const LAGOS_RE = /lekki|ajah|ikoyi|victoria island|magodo|gbagada|ikeja|surulere|yaba|sangotedo|chevron|ikota|lagos/i;
 const SUB_JOBS = {
   tunde: {
+    'direct-emails': () => ({}),
     prospects: (f) => {
       const types = /security|guard/i.test(f) ? ['security_company'] : /develop/i.test(f) ? ['developer'] : /residents|association|chair|cda/i.test(f) ? ['residents_assoc'] : /facility|fm\b|manag/i.test(f) ? ['estate_manager'] : undefined;
       return { states: ['Lagos'], ...(types ? { types } : {}), keywords: f };

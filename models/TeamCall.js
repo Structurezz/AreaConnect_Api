@@ -1,0 +1,29 @@
+const mongoose = require('mongoose');
+
+// A live standup call with the AI team (admin → AI team → Join the call):
+// Michael talks or types, the agents answer in turn (services/team/call.js).
+// Actions the team proposes start when Michael says so, or when the call ends.
+const teamCallSchema = new mongoose.Schema({
+  status: { type: String, enum: ['live', 'ended'], default: 'live', index: true },
+  startedBy: String,
+  transcript: [{
+    agent: String,                       // an agent key, or 'you'
+    to: String,                          // who Michael addressed ('team' or an agent)
+    text: String,
+    at: { type: Date, default: Date.now },
+  }],
+  proposals: [{
+    agent: String, job: String, title: String,
+    input: { type: mongoose.Schema.Types.Mixed },
+    by: String,                          // the agent who proposed it
+    status: { type: String, enum: ['proposed', 'started', 'skipped'], default: 'proposed' },
+    task: { type: mongoose.Schema.Types.ObjectId, ref: 'AgentTask' },
+  }],
+  headline: String,                      // the wrap-up, one line
+  ai: { type: Boolean, default: false },
+  endedAt: Date,
+}, { timestamps: true });
+
+teamCallSchema.index({ createdAt: -1 });
+
+module.exports = mongoose.model('TeamCall', teamCallSchema);

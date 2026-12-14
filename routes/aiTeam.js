@@ -1,4 +1,4 @@
-// Admin → AI team (super admins only): the five agents' live status, feed,
+// Admin → AI team (super admins only): the six agents' live status, feed,
 // tasks waiting for approval, morning reports and standups, and controls
 // (run a job now, give an instruction, pause, autopilot).
 
@@ -223,7 +223,7 @@ function emailRows(t) {
   const skipped = new Map((r.skipped || []).map((f) => [f.id, f.why]));
   return list.map((e) => {
     const key = keyOf(t.job, e);
-    let status = 'waiting', note = '';
+    let status = 'waiting', note = t.input?.qa?.held?.[key] ? `Funmi: ${t.input.qa.held[key]}` : '';
     if (t.status === 'rejected') status = 'turned_down';
     else if (t.status === 'failed') { status = 'failed'; note = t.error || ''; }
     else if (['done', 'approved'].includes(t.status)) {
@@ -296,6 +296,46 @@ router.post('/meetings/:kind', async (req, res) => {
     const report = await require('../services/team/meetings').holdNow(kind, { log: R.log, metrics: R.metrics, handoff: R.handoff, settings: R.getSettings(), emit: R.emit });
     res.json({ report });
   } catch (err) { fail(res, err); }
+});
+
+// ── The live standup call ───────────────────────────────────────────
+const Call = require('../services/team/call');
+const TeamCall = require('../models/TeamCall');
+const teamCtx = () => ({ log: R.log, handoff: R.handoff });
+
+router.get('/calls', async (req, res) => {
+  try {
+    const rows = await TeamCall.find({}).sort({ createdAt: -1 }).limit(20).select('status headline startedBy createdAt endedAt proposals transcript').lean();
+    res.set('Cache-Control', 'no-store').json({ items: rows.map((c) => ({ ...c, transcript: undefined, lines: c.transcript.length, questions: c.transcript.filter((l) => l.agent === 'you').length, started: c.proposals.filter((p) => p.status === 'started').length, proposals: undefined })) });
+  } catch (err) { fail(res, err); }
+});
+router.get('/calls/:id', async (req, res) => {
+  try {
+    const call = await TeamCall.findById(req.params.id).lean();
+    if (!call) return res.status(404).json({ message: 'Call not found' });
+    res.set('Cache-Control', 'no-store').json({ call });
+  } catch (err) { fail(res, err); }
+});
+// Join: rejoins a call started in the last hour, else starts a new one.
+router.post('/calls', async (req, res) => {
+  try {
+    const live = req.body?.fresh ? null : await TeamCall.findOne({ status: 'live', createdAt: { $gte: new Date(Date.now() - 36e5) } }).sort({ createdAt: -1 });
+    res.json({ call: live || await Call.start(who(req)), rejoined: Boolean(live) });
+  } catch (err) { fail(res, err); }
+});
+router.post('/calls/:id/say', async (req, res) => {
+  try {
+    const text = String(req.body?.text || '').trim();
+    if (!text) return res.status(400).json({ message: 'Say something' });
+    const out = await Call.reply(req.params.id, text, req.body?.to);
+    res.json({ lines: out.lines, proposals: out.proposals, call: out.call });
+  } catch (err) { fail(res, err); }
+});
+router.post('/calls/:id/proposals/:pid', async (req, res) => {
+  try { res.json({ call: await Call.decide(req.params.id, req.params.pid, Boolean(req.body?.start), teamCtx()) }); } catch (err) { fail(res, err); }
+});
+router.post('/calls/:id/end', async (req, res) => {
+  try { res.json({ call: await Call.end(req.params.id, teamCtx()) }); } catch (err) { fail(res, err); }
 });
 
 router.patch('/settings', async (req, res) => {

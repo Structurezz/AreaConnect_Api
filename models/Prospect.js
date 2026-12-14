@@ -21,6 +21,7 @@ const prospectSchema = new mongoose.Schema({
   website:     { type: String, default: '' },
   emailSentAt: { type: Date },
   followedUpAt: { type: Date },   // the AI sales agent's follow-up email (services/team)
+  directLookupAt: { type: Date }, // Tunde looked for the person's own address (the one on file is a shared inbox)
   notes:       { type: String, default: '' },
 }, { timestamps: true });
 

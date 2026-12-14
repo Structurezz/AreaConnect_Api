@@ -343,9 +343,9 @@ YOU MUST RESPOND WITH ONLY A RAW JSON ARRAY. NO TEXT BEFORE OR AFTER. NO MARKDOW
 Start your response with [ and end with ]. Nothing else.
 
 Each element:
-{"name":"full name","title":"role","company":"company name","email":"direct personal email preferred over info@","phone":"phone or empty","city":"city","state":"one of: ${targets.map(s => s.name).join(', ')}","type":"${typeKeys.join('|')}","website":"https://...","source":"url where found"}
+{"name":"full name","title":"role","company":"company name","email":"THIS PERSON'S OWN email address (e.g. firstname@company.com or their personal address), never a shared inbox","phone":"phone or empty","city":"city","state":"one of: ${targets.map(s => s.name).join(', ')}","type":"${typeKeys.join('|')}","website":"https://...","source":"url where found"}
 
-Only include entries with a real, publicly listed email. Never invent emails. Prefer direct emails like firstname@company.com over info@ or contact@. If only info@ exists, use it. Include up to ${batchSize} entries.`;
+Only include entries with a real, publicly listed email that belongs to the named person. Never invent or guess emails. NEVER use shared inboxes such as info@, contact@, hello@, sales@, admin@, enquiries@, office@ or support@: they only get generic replies. If you can't find the person's own address, leave that person out. Include up to ${batchSize} entries.`;
 
     const result = await model.generateContent(prompt);
     const text = result.response.text().trim();
@@ -382,11 +382,12 @@ Only include entries with a real, publicly listed email. Never invent emails. Pr
     const VALID_TYPES = Prospect.schema.path('type').enumValues;
     const EMAIL_RE    = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const seen        = new Set(existingEmails.map(e => e.toLowerCase()));
+    const { isGenericEmail } = require('../utils/emailQuality');
 
     const newProspects = [];
     for (const p of generated) {
       const email = String(p.email || '').toLowerCase().trim();
-      if (!p.name || /not applicable|^n\/?a$|unknown|^none$/i.test(String(p.name).trim()) || !p.company || !EMAIL_RE.test(email) || seen.has(email)) continue;
+      if (!p.name || /not applicable|^n\/?a$|unknown|^none$/i.test(String(p.name).trim()) || !p.company || !EMAIL_RE.test(email) || isGenericEmail(email) || seen.has(email)) continue;
       seen.add(email);
       newProspects.push({
         name:    p.name,
