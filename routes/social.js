@@ -59,6 +59,39 @@ router.get('/ig/:id/:file', async (req, res) => {
   }
 });
 
+// Public: area-connector.com/links, the Instagram link-in-bio page. The
+// latest posts, each pointing at the page it's about, tagged so admin →
+// Visitor insights shows what Instagram brings in.
+const LINK_FOR = {
+  sector: { estate: '/estates', university: '/universities', school: '/schools', hotel: '/hotels', industrial: '/industries', hospital: '/hospitals' },
+  format: { feature: '/features', steps: '/get-started', journey: '/features', pricing: '/pricing', tip: '/blog', fun: '/' },
+};
+const firstLine = (t = '') => String(t).split('\n').map((l) => l.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/https?:\/\/\S+|#\S+/g, '').trim()).find((l) => l.length > 8) || '';
+let linksCache = { at: 0, body: null };
+router.get('/links', async (req, res) => {
+  try {
+    if (!linksCache.body || Date.now() - linksCache.at > 5 * 6e4) {
+      const { publicMediaUrl } = require('../services/social/instagram');
+      const rows = await SocialPost.find({ status: 'posted', $or: [{ 'instagram.status': 'posted' }, { postId: { $exists: true } }] })
+        .sort({ postedAt: -1 }).limit(12).select('format topic postAs caption idea.headline spec.article.title postedAt instagram.postUrl').lean();
+      const posts = rows.map((r) => {
+        const href = r.format === 'article' ? `/blog/${r.topic}` : r.format === 'sector' ? (LINK_FOR.sector[r.topic] || '/estates') : (LINK_FOR.format[r.format] || '/');
+        let image = null;
+        try { image = publicMediaUrl(r._id, 'jpg'); } catch { /* no signing secret */ }
+        return {
+          id: String(r._id), at: r.postedAt, format: r.format, video: r.postAs === 'video',
+          title: (r.spec?.article?.title || r.idea?.headline || firstLine(r.caption)).slice(0, 110),
+          href, image, instagram: r.instagram?.postUrl || null,
+          cta: r.format === 'article' ? 'Read the guide' : r.format === 'pricing' ? 'See pricing' : r.format === 'fun' ? 'Join the conversation' : r.format === 'tip' ? 'More tips' : 'Learn more',
+        };
+      });
+      const seen = new Set();
+      linksCache = { at: Date.now(), body: { posts: posts.filter((p) => p.title && !seen.has(p.title) && seen.add(p.title)).slice(0, 9) } };
+    }
+    res.set('Cache-Control', 'public, max-age=120').json(linksCache.body);
+  } catch (err) { res.status(500).json({ message: err.message }); }
+});
+
 router.use(authenticate, authorize('super_admin'));
 
 const who = (req) => req.user?.email || 'admin';
