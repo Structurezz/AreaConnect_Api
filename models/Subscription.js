@@ -15,6 +15,13 @@ const subscriptionSchema = new mongoose.Schema({
   nextBillingDate: { type: Date },
   trialEndsAt:     { type: Date },
 
+  // The price agreed for this site's sector and size (utils/sectorPricing),
+  // charged at every renewal for its cycle. null = the plan's own price
+  // (everyone who subscribed before sector pricing). free: schools' Starter.
+  agreedAmount: { type: Number, default: null },
+  offerKey:     { type: String, default: '' },
+  free:         { type: Boolean, default: false },
+
   notes:     { type: String, default: '' },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 
@@ -23,6 +30,7 @@ const subscriptionSchema = new mongoose.Schema({
   pendingPlanId: { type: mongoose.Schema.Types.ObjectId, ref: 'Plan' },
   pendingAmount: { type: Number, default: 0 },
   pendingCycle:  { type: String },
+  pendingOffer:  { type: String },
 
   // Tracks which day-thresholds have already had a reminder email sent (e.g. [7, 3, 1])
   remindersSent: { type: [Number], default: [] },

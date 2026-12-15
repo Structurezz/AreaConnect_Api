@@ -71,6 +71,9 @@ const estateSchema = new mongoose.Schema({
     type:          { type: String, enum: ['estate', 'school', 'university', 'hotel', 'industrial', 'hospital'], default: 'estate' },
     modules:       { type: mongoose.Schema.Types.Mixed, default: {} },
     inductionText: { type: String, default: '' },
+    // How big the site is, in what it's priced by (utils/sectorPricing):
+    // students, rooms, beds, staff or homes. Declared by the manager.
+    size:          { type: Number, default: 0 },
     visitingHours: {
       start:         { type: String, default: '10:00' }, // HH:MM, site local time
       end:           { type: String, default: '20:00' },

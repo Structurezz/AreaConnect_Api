@@ -26,8 +26,7 @@ Sector specifics:
 - Industrial sites and offices: employees and departments, contractor and supplier passes with safety induction, deliveries and vehicle log, shift check, incident and hazard reporting, emergency roll-call.
 - Hospitals: patients and staff, wards, patient-visit passes, visiting hours and visitor limits, care teams (doctors and nurses), call-a-nurse requests, admission and discharge dates.
 - Nkechi: built-in AI assistant in the chat.
-- Pricing: Starter ₦20,000/month (up to 50 members), Growth ₦47,000 (up to 200), Premium ₦80,000 (up to 500), Enterprise custom. Annual billing saves 20%. 14-day free trial.
-`;
+`.trimEnd() + `\n- ${require('../utils/sectorPricing').factsText().split('\n').join('\n  ')}\n`;
 
 // Who each article is for. The writer rotates through these so every
 // solution gets articles, using that sector's own words.

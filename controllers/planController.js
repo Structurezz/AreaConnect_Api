@@ -5,6 +5,7 @@ const Subscription = require('../models/Subscription');
 const Estate = require('../models/Estate');
 const User = require('../models/User');
 const { managerQuery } = require('../utils/managers');
+const { offersFor, quote } = require('../utils/sectorPricing');
 const {
   sendSubscriptionReminderEmail,
   sendCompGiftEmail,
@@ -232,11 +233,52 @@ exports.updateSubscription = async (req, res) => {
 
 // ── Self-serve upgrade (estate manager) ───────────────────────────────────
 
+// What this site can buy, priced for its sector and size (utils/sectorPricing).
+exports.getMyOffers = async (req, res) => {
+  try {
+    const estate = await Estate.findById(req.estateId).select('site').lean();
+    const size = req.query.size != null ? Number(req.query.size) : estate?.site?.size || 0;
+    return res.json({ success: true, data: await offersFor(estate?.site?.type, size) });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+// Public: offers for any sector and size (landing page, sign-up).
+exports.getPublicOffers = async (req, res) => {
+  try {
+    return res.json({ success: true, data: await offersFor(req.query.siteType, req.query.size) });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
 exports.initializeUpgrade = async (req, res) => {
   try {
     const { planId, billingModel } = req.body;
     const cycle = req.body.cycle === 'annual' ? 'annual' : 'monthly';
     const estateId = req.estateId;
+
+    // Every site except estates is priced by its sector and size. The size
+    // the manager declares is saved on the site; we bill whichever is larger
+    // of that and what we can count (rooms for hotels, members for campuses).
+    const estate = await Estate.findById(estateId).select('site');
+    const siteType = estate?.site?.type || 'estate';
+    if (siteType !== 'estate') {
+      const declared = Math.max(0, Math.round(Number(req.body.size) || estate.site.size || 0));
+      if (!declared) return res.status(400).json({ success: false, message: 'Tell us how big your site is first, so we can price it' });
+      const counted = siteType === 'hotel' ? await require('../models/Unit').countDocuments({ estateId })
+        : ['university', 'school'].includes(siteType) ? await User.countDocuments({ estateId, role: 'resident', isActive: true, householdRole: { $ne: 'member' } }) : 0;
+      const size = Math.max(declared, counted);
+      if (declared !== estate.site.size) await Estate.updateOne({ _id: estateId }, { $set: { 'site.size': declared } });
+      const q = await quote(siteType, req.body.offerKey || planId, size, cycle);
+      if (!q) return res.status(400).json({ success: false, message: 'That plan doesn\'t fit your site\'s size: pick another' });
+      if (q.offer.free) {
+        await Subscription.findOneAndUpdate({ estateId }, { planId: q.offer.planId, cycle, status: 'active', free: true, agreedAmount: 0, offerKey: q.offer.key, startDate: new Date(), nextBillingDate: null, updatedBy: req.user._id }, { upsert: true });
+        return res.json({ success: true, free: true, message: `You're on ${q.offer.name}, free for schools` });
+      }
+      return startPayment(req, res, { estateId, plan: await Plan.findById(q.offer.planId), cycle, billingModel: 'flat', residentCount: 0, amount: q.amount, offerKey: q.offer.key });
+    }
 
     const plan = await Plan.findOne({ _id: planId, isActive: true });
     if (!plan) return res.status(404).json({ success: false, message: 'Plan not found' });
@@ -256,20 +298,16 @@ exports.initializeUpgrade = async (req, res) => {
       return res.status(400).json({ success: false, message: 'This plan is arranged with our team — please contact us to switch to it.' });
     }
 
-    if (false) {
-      // Free plan — just switch directly
-      const now = new Date();
-      const next = new Date(now);
-      cycle === 'annual' ? next.setFullYear(next.getFullYear() + 1) : next.setMonth(next.getMonth() + 1);
+    return startPayment(req, res, { estateId, plan, cycle, billingModel, residentCount, amount, offerKey: '' });
+  } catch (err) {
+    console.error('[Plan upgrade init]', err.response?.data || err.message);
+    return res.status(500).json({ success: false, message: 'Failed to initialize upgrade' });
+  }
+};
 
-      await Subscription.findOneAndUpdate(
-        { estateId },
-        { planId, cycle, status: 'active', startDate: now, nextBillingDate: next, updatedBy: req.user._id },
-        { upsert: true, new: true }
-      );
-      return res.json({ success: true, free: true, message: 'Switched to Free plan' });
-    }
-
+async function startPayment(req, res, { estateId, plan, cycle, billingModel, residentCount, amount, offerKey }) {
+  const planId = plan._id;
+  try {
     if (!process.env.PAYSTACK_SECRET_KEY) {
       return res.status(503).json({ success: false, message: 'Payment gateway not configured' });
     }
@@ -292,6 +330,7 @@ exports.initializeUpgrade = async (req, res) => {
         billingModel: billingModel || 'flat',
         residentCount,
         amount,
+        offerKey: offerKey || '',
         managerId: req.user._id.toString(),
       },
     }, { headers: paystackHeaders() });
@@ -299,7 +338,7 @@ exports.initializeUpgrade = async (req, res) => {
     // Store pending reference on subscription
     await Subscription.findOneAndUpdate(
       { estateId },
-      { pendingRef: reference, pendingPlanId: planId, pendingCycle: cycle, pendingAmount: amount },
+      { pendingRef: reference, pendingPlanId: planId, pendingCycle: cycle, pendingAmount: amount, pendingOffer: offerKey || '' },
       { upsert: true }
     );
 
@@ -308,7 +347,7 @@ exports.initializeUpgrade = async (req, res) => {
     console.error('[Plan upgrade init]', err.response?.data || err.message);
     return res.status(500).json({ success: false, message: 'Failed to initialize upgrade' });
   }
-};
+}
 
 exports.verifyUpgrade = async (req, res) => {
   try {
@@ -371,13 +410,15 @@ exports.verifyUpgrade = async (req, res) => {
       {
         planId, cycle, billingModel, residentCount, status: 'active',
         startDate: now, nextBillingDate: next,
+        // Sector-priced sites keep paying the price they agreed to.
+        agreedAmount: current.pendingOffer ? expected : null, offerKey: current.pendingOffer || '', free: false,
         paystackAuth,
         renewalAttempts: 0,
         lastRenewalError: '',
         lastSuccessfulRenewalAt: now,
         lastRenewalReference: reference,
         remindersSent: [],
-        $unset: { pendingRef: '', pendingPlanId: '', pendingCycle: '', pendingAmount: '' },
+        $unset: { pendingRef: '', pendingPlanId: '', pendingCycle: '', pendingAmount: '', pendingOffer: '' },
         updatedBy: req.user._id,
       },
       { new: true }
@@ -631,6 +672,7 @@ exports.paystackWebhook = async (req, res) => {
     sub.planId = plan._id;
     sub.cycle  = cycle;
     sub.status = 'active';
+    if (meta.offerKey) Object.assign(sub, { agreedAmount: Number(meta.amount) || sub.agreedAmount, offerKey: meta.offerKey, free: false });
     sub.startDate = sub.startDate || now;
     sub.nextBillingDate = next;
     sub.renewalAttempts = 0;

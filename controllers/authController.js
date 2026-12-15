@@ -87,7 +87,8 @@ exports.register = async (req, res) => {
 
       // Create estate and link manager
       const location = await locationFor(estateAddress, req.body.estateLocation);
-      const estate = await Estate.create({ name: estateName, address: estateAddress, managerId: user._id, location, site: { type: normType(req.body.siteType) } });
+      const siteSize = Math.max(0, Math.round(Number(req.body.siteSize) || 0));
+      const estate = await Estate.create({ name: estateName, address: estateAddress, managerId: user._id, location, site: { type: normType(req.body.siteType), size: siteSize } });
       user.estateId = estate._id;
       user.managedEstates = [estate._id];
       const accessToken = generateAccessToken(user._id, user.role, estate._id, newSession(user));
@@ -95,13 +96,26 @@ exports.register = async (req, res) => {
       addSession(user, refreshToken);
       await user.save();
 
-      // Start 14-day trial on the chosen plan (fall back through growth → starter → any active plan)
+      // Schools, campuses, hotels, hospitals and industrial sites: priced by
+      // sector and size (utils/sectorPricing). A school on the free Starter
+      // is simply active; everyone else starts a 14-day trial of their offer.
+      const sector = estate.site.type !== 'estate' ? await require('../utils/sectorPricing').offersFor(estate.site.type, siteSize) : null;
+      const offer = sector && (sector.offers.find((o) => o.fits !== false && (o.key === req.body.offerKey || o.planSlug === planSlug)) || sector.offers.find((o) => o.fits !== false && !o.free) || sector.offers.find((o) => o.fits !== false));
+      if (offer) {
+        const trialEndsAt = new Date(Date.now() + 14 * 86400000);
+        await Subscription.create({
+          estateId: estate._id, planId: offer.planId, billingModel: 'flat', cycle: cycle === 'annual' ? 'annual' : 'monthly',
+          offerKey: offer.key, startDate: new Date(),
+          ...(offer.free ? { status: 'active', free: true, agreedAmount: 0, nextBillingDate: null } : { status: 'trial', trialEndsAt, nextBillingDate: trialEndsAt }),
+        });
+      }
+      // Estates: 14-day trial on the chosen plan (fall back through growth → starter → any active plan)
       const slug = planSlug || 'growth';
       const chosenPlan = await Plan.findOne({ slug, isActive: true })
         || await Plan.findOne({ slug: 'growth', isActive: true })
         || await Plan.findOne({ slug: 'starter', isActive: true })
         || await Plan.findOne({ isActive: true }).sort({ sortOrder: 1 });
-      if (chosenPlan) {
+      if (chosenPlan && !offer) {
         const trialEndsAt = new Date(Date.now() + 14 * 86400000);
         await Subscription.create({
           estateId: estate._id,

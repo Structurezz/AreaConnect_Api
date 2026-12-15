@@ -96,6 +96,8 @@ async function revenueSnapshot(now = new Date()) {
   ]);
   const plan = new Map(plans.map((p) => [String(p._id), p]));
   const monthly = (s, planId) => {
+    if (s.free) return 0;
+    if (s.agreedAmount != null && !planId) return s.cycle === 'annual' ? Math.round(s.agreedAmount / 12) : s.agreedAmount;
     const p = plan.get(String(planId || s.planId));
     if (!p) return 0;
     if (s.billingModel === 'per_resident') return (p.price?.perResident || 0) * (s.residentCount || 0);

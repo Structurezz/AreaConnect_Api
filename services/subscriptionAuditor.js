@@ -124,6 +124,12 @@ async function processOne(sub) {
 
   // 2) Trial expiry → immediate expiry (no card charge expected)
   if (sub.status === 'trial') {
+    // A school on the free Starter never expires.
+    if (sub.free && sub.trialEndsAt && new Date(sub.trialEndsAt) <= now) {
+      Object.assign(sub, { status: 'active', nextBillingDate: advanceBillingDate(now, sub.cycle), lastRenewalError: '' });
+      await sub.save();
+      return { sub, outcome: 'extended-free' };
+    }
     if (sub.trialEndsAt && new Date(sub.trialEndsAt) <= now) {
       sub.status = 'expired';
       sub.lastRenewalError = 'Trial ended';
@@ -151,7 +157,8 @@ async function processOne(sub) {
       return { sub, outcome: 'expired-missing-plan' };
     }
 
-    const amount = computeAmount(plan, sub.cycle, sub.billingModel, sub.residentCount);
+    // The sector price agreed at upgrade wins; older subscriptions pay their plan's price.
+    const amount = sub.free ? 0 : sub.agreedAmount != null ? sub.agreedAmount : computeAmount(plan, sub.cycle, sub.billingModel, sub.residentCount);
 
     // Free plan → just extend
     if (!amount) {

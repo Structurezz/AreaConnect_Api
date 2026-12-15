@@ -1,0 +1,112 @@
+// What each kind of site pays (Michael, 15 Dec 2026). One table, used by
+// sign-up, the manager's upgrade page, Paystack charges, renewals, the
+// landing page's /plans/public and the AI team's sales facts.
+//
+//   estate      the plans as they are (Starter/Growth/Premium/Enterprise)
+//   school      Starter FREE up to 300 students (schools only), Growth
+//               ₦30k up to 1,000, Premium ₦60k above
+//   university  ₦1,500 per student a year (min ₦3m/year), Enterprise features
+//   hotel       ₦1,500 per room a month (min ₦50k), Premium features
+//   hospital    ₦2,000 per bed a month (min ₦100k), Premium features
+//   industrial  the highest: ₦500k (<200 staff), ₦1m (<1,000), ₦2m (1,000+)
+//               a month per site, Enterprise features
+//
+// Annual = 12 months less 20%, except universities, whose price is yearly.
+// Existing subscriptions keep what they pay (Subscription.agreedAmount is
+// only set on new sign-ups and upgrades).
+
+const Plan = require('../models/Plan');
+const { normType } = require('./siteTypes');
+
+const ANNUAL_FACTOR = 0.8;
+const yearOf = (monthly) => Math.round(monthly * 12 * ANNUAL_FACTOR);
+
+const SECTORS = {
+  estate: { unit: 'home', units: 'homes', model: 'plans' },
+  school: {
+    unit: 'student', units: 'students', model: 'tiers',
+    tiers: [
+      { key: 'school-starter', plan: 'starter', name: 'Starter', monthly: 0, maxSize: 300, note: 'Free for schools, up to 300 students' },
+      { key: 'school-growth', plan: 'growth', name: 'Growth', monthly: 30000, maxSize: 1000, note: 'Up to 1,000 students' },
+      { key: 'school-premium', plan: 'premium', name: 'Premium', monthly: 60000, note: 'Any size' },
+    ],
+  },
+  university: { unit: 'student', units: 'students', model: 'per_unit', key: 'university', plan: 'enterprise', name: 'Campus', perUnitYear: 1500, minYear: 3_000_000 },
+  hotel: { unit: 'room', units: 'rooms', model: 'per_unit', key: 'hotel', plan: 'premium', name: 'Hotel', perUnitMonth: 1500, minMonth: 50_000 },
+  hospital: { unit: 'bed', units: 'beds', model: 'per_unit', key: 'hospital', plan: 'premium', name: 'Hospital', perUnitMonth: 2000, minMonth: 100_000 },
+  industrial: {
+    unit: 'staff member', units: 'staff', model: 'size_tier', plan: 'enterprise',
+    tiers: [
+      { key: 'industrial-site', name: 'Industrial site', monthly: 500_000, maxSize: 199, note: 'Under 200 staff' },
+      { key: 'industrial-large', name: 'Large industrial site', monthly: 1_000_000, maxSize: 999, note: '200–999 staff' },
+      { key: 'industrial-major', name: 'Major industrial site', monthly: 2_000_000, note: '1,000+ staff' },
+    ],
+  },
+};
+
+const fmt = (n) => `₦${Math.round(n).toLocaleString('en-NG')}`;
+
+// Every offer this site can take, priced for its size:
+// [{ key, planId, planSlug, name, monthly, annual, free, note, unit, perUnit, features }]
+async function offersFor(siteType, size = 0) {
+  const type = normType(siteType);
+  const s = SECTORS[type] || SECTORS.estate;
+  const n = Math.max(0, Math.round(Number(size) || 0));
+  const plans = await Plan.find({ isActive: true }).sort({ sortOrder: 1 }).lean();
+  // The live plans' slugs differ from their names (Starter is "professional"…).
+  const ALIAS = { starter: ['starter', 'professional'], growth: ['growth', 'intermediate'], premium: ['premium', 'ultimate'], enterprise: ['enterprise', 'custom'] };
+  const bySlug = { get: (k) => plans.find((p) => (ALIAS[k] || [k]).includes(p.slug)) || plans.find((p) => p.name.toLowerCase() === k) };
+  const base = (p) => (p ? { planId: String(p._id), planSlug: p.slug, features: p.features, color: p.color } : null);
+  const out = [];
+  if (s.model === 'plans') {
+    for (const p of plans) {
+      out.push({ ...base(p), key: p.slug, name: p.name, monthly: p.price?.monthly || 0, annual: p.price?.annual || 0, free: false, custom: !p.price?.monthly, note: p.description || '' });
+    }
+  } else if (s.model === 'tiers') {
+    for (const t of s.tiers) {
+      const p = bySlug.get(t.plan);
+      if (!p) continue;
+      out.push({ ...base(p), key: t.key, name: t.name, monthly: t.monthly, annual: yearOf(t.monthly), free: t.monthly === 0, note: t.note, maxSize: t.maxSize || null, fits: !t.maxSize || !n || n <= t.maxSize });
+    }
+  } else if (s.model === 'per_unit') {
+    const p = bySlug.get(s.plan);
+    if (p) {
+      const annual = s.perUnitYear ? Math.max(s.minYear, s.perUnitYear * n) : yearOf(Math.max(s.minMonth, s.perUnitMonth * n));
+      const monthly = s.perUnitYear ? Math.round(annual / 12) : Math.max(s.minMonth, s.perUnitMonth * n);
+      out.push({
+        ...base(p), key: s.key, name: s.name, monthly, annual, free: false, fits: true,
+        perUnit: s.perUnitYear ? { amount: s.perUnitYear, per: 'year' } : { amount: s.perUnitMonth, per: 'month' },
+        minimum: s.perUnitYear ? { amount: s.minYear, per: 'year' } : { amount: s.minMonth, per: 'month' },
+        note: s.perUnitYear ? `${fmt(s.perUnitYear)} per ${s.unit} a year (minimum ${fmt(s.minYear)} a year)` : `${fmt(s.perUnitMonth)} per ${s.unit} a month (minimum ${fmt(s.minMonth)})`,
+      });
+    }
+  } else if (s.model === 'size_tier') {
+    const p = bySlug.get(s.plan);
+    const t = s.tiers.find((x) => !x.maxSize || n <= x.maxSize) || s.tiers[s.tiers.length - 1];
+    if (p) out.push({ ...base(p), key: t.key, name: t.name, monthly: t.monthly, annual: yearOf(t.monthly), free: false, fits: true, note: t.note });
+  }
+  return { siteType: type, unit: s.unit, units: s.units, size: n, perSize: s.model !== 'plans', offers: out };
+}
+
+// The price of one offer for this site and cycle, or null if it can't take it.
+async function quote(siteType, key, size, cycle = 'monthly') {
+  const { offers } = await offersFor(siteType, size);
+  const o = offers.find((x) => x.key === key || x.planId === key || x.planSlug === key && offers.filter((y) => y.planSlug === key).length === 1);
+  if (!o || o.fits === false || o.custom) return null;
+  return { offer: o, amount: cycle === 'annual' ? o.annual : o.monthly };
+}
+
+// One line per sector for prompts (the AI team's sales facts).
+function factsText() {
+  return [
+    'Pricing by kind of site (14-day free trial on paid plans; annual = 20% off, except universities which are priced per year):',
+    '- Estates: Starter ₦20,000, Growth ₦47,000, Premium ₦80,000 a month; Enterprise for big estates.',
+    '- Schools (primary/secondary): Starter FREE up to 300 students; Growth ₦30,000 a month up to 1,000 students; Premium ₦60,000 a month.',
+    '- Universities: ₦1,500 per student a year (minimum ₦3m a year), every feature.',
+    '- Hotels: ₦1,500 per room a month (minimum ₦50,000).',
+    '- Hospitals: ₦2,000 per bed a month (minimum ₦100,000).',
+    '- Industrial sites (our top tier): ₦500,000 a month under 200 staff, ₦1m under 1,000, ₦2m for 1,000+ staff, every feature.',
+  ].join('\n');
+}
+
+module.exports = { SECTORS, offersFor, quote, factsText, ANNUAL_FACTOR };

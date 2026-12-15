@@ -29,6 +29,9 @@ router.post(
 
 // Public — pricing page (no auth)
 router.get('/public', ctrl.getPlans);
+router.get('/offers', ctrl.getPublicOffers); // ?siteType=&size= priced per sector
+
+router.get('/my-offers', authenticate, scopeToEstate, ctrl.getMyOffers);
 
 // Estate manager — view own subscription + self-serve upgrade
 router.get('/my-subscription', authenticate, scopeToEstate, ctrl.getMySubscription);
