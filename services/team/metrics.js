@@ -63,8 +63,11 @@ async function snapshot(now = new Date()) {
   // The plan's goal: 25 paying Lagos estates by 13 March 2027.
   const lagos = await Estate.find({ ...notDemo, $or: [{ state: /lagos/i }, { city: /lagos|lekki|ajah|ikoyi|victoria island|ikeja|magodo|gbagada|surulere|yaba/i }, { address: /lagos/i }] }).select('_id site.type').lean();
   const lagosEstates = lagos.filter((e) => !e.site?.type || e.site.type === 'estate').map((e) => e._id);
-  const payingLagos = await Subscription.countDocuments({ status: 'active', estateId: { $in: lagosEstates } });
-  const goal = { payingLagos, target: 25, deadline: '2027-03-13', daysLeft: Math.max(0, Math.ceil((new Date('2027-03-13T00:00:00+01:00') - now) / DAY)), lagosEstates: lagosEstates.length };
+  const revenue = await revenueSnapshot(now);
+  // Paying means paying cash: a free launch-promo comp is not a customer yet.
+  const lagosSet = new Set(lagosEstates.map(String));
+  const payingLagos = revenue.paying.filter((x) => lagosSet.has(x.estate)).length;
+  const goal = { payingLagos, compedLagos: revenue.comped.filter((x) => lagosSet.has(x.estate)).length, target: 25, deadline: '2027-03-13', daysLeft: Math.max(0, Math.ceil((new Date('2027-03-13T00:00:00+01:00') - now) / DAY)), lagosEstates: lagosEstates.length };
   return {
     at: now,
     site: { views24, views7, viewsPrev7, viewsChange: pct(views7, viewsPrev7), visitors7: uniq7, visitorsPrev7: uniqPrev7, visitorsChange: pct(uniq7, uniqPrev7), pages, channels, referrers, countries },
@@ -74,8 +77,50 @@ async function snapshot(now = new Date()) {
     content: { articles24, articles7 },
     social: { posted24, posted7, reels7, failed24: failedSocial },
     goal,
+    revenue: { ...revenue, paying: revenue.paying.length, comped: revenue.comped.length, compsEnding: revenue.comped.filter((x) => x.endsAt && new Date(x.endsAt) - now < 45 * DAY).map((x) => ({ name: x.name, endsAt: x.endsAt, worth: x.worth })) },
   };
 }
+
+// ── Revenue: the ₦2bn target for 2027 ───────────────────────────────
+// Monthly recurring revenue from subscriptions paying cash (plan price by
+// cycle and billing model), the comps that could convert, the dues money
+// flowing through Paystack, and the gap to Michael's target.
+const TARGET_2027 = 2_000_000_000;
+async function revenueSnapshot(now = new Date()) {
+  const Plan = require('../../models/Plan');
+  const Payment = require('../../models/Payment');
+  const [subs, plans, dues30] = await Promise.all([
+    Subscription.find({ status: 'active' }).populate('estateId', 'name isDemo').lean(),
+    Plan.find({}).lean(),
+    Payment.aggregate([{ $match: { status: 'paid', paidAt: { $gte: new Date(now - 30 * DAY) } } }, { $group: { _id: '$method', n: { $sum: 1 }, amount: { $sum: '$amount' } } }]),
+  ]);
+  const plan = new Map(plans.map((p) => [String(p._id), p]));
+  const monthly = (s, planId) => {
+    const p = plan.get(String(planId || s.planId));
+    if (!p) return 0;
+    if (s.billingModel === 'per_resident') return (p.price?.perResident || 0) * (s.residentCount || 0);
+    return s.cycle === 'annual' ? Math.round((p.price?.annual || 0) / 12) : p.price?.monthly || 0;
+  };
+  const paying = [], comped = [];
+  for (const s of subs.filter((x) => x.estateId && !x.estateId.isDemo)) {
+    const comp = s.comp?.isActive && (!s.comp.expiresAt || new Date(s.comp.expiresAt) > now);
+    const row = { estate: String(s.estateId._id), name: s.estateId.name };
+    if (comp) comped.push({ ...row, endsAt: s.comp.expiresAt || null, worth: monthly(s, s.comp.planId || s.planId) });
+    else paying.push({ ...row, mrr: monthly(s) });
+  }
+  const mrr = paying.reduce((n, x) => n + x.mrr, 0);
+  const avgPrice = Math.round(plans.filter((p) => p.price?.monthly > 0).reduce((n, p, _, a) => n + p.price.monthly / a.length, 0)) || 50_000;
+  const need = Math.round(TARGET_2027 / 12);
+  return {
+    target2027: TARGET_2027, mrr, arr: mrr * 12, needMonthly: need, gapMonthly: Math.max(0, need - mrr),
+    estatesNeeded: Math.ceil(need / (avgPrice || 1)), avgPlanPrice: avgPrice,
+    plans: plans.filter((p) => p.price?.monthly > 0).map((p) => `${p.name} ₦${p.price.monthly.toLocaleString()}/month`),
+    compedWorth: comped.reduce((n, x) => n + x.worth, 0),
+    dues30: { count: dues30.reduce((n, x) => n + x.n, 0), amount: dues30.reduce((n, x) => n + x.amount, 0), viaPaystack: dues30.find((x) => x._id === 'paystack')?.amount || 0 },
+    paying, comped,
+  };
+}
+const naira = (n) => `₦${Math.round(n || 0).toLocaleString('en-NG')}`;
 
 // Sites that signed up but aren't using it: no visitor passes in 7 days.
 async function quietSites(now = new Date()) {
@@ -93,8 +138,10 @@ async function quietSites(now = new Date()) {
 // A few lines of the snapshot for prompts and reports.
 function brief(m) {
   const c = (n) => (n > 0 ? `+${n}%` : `${n}%`);
+  const r = m.revenue;
   return [
-    `GOAL: ${m.goal.payingLagos} of ${m.goal.target} paying Lagos estates, ${m.goal.daysLeft} days left (deadline ${m.goal.deadline}). ${m.goal.lagosEstates} Lagos estates signed up in total.`,
+    ...(r ? [`REVENUE (target ${naira(r.target2027)} in 2027 = ${naira(r.needMonthly)} a month): MRR now ${naira(r.mrr)} from ${r.paying} paying site${r.paying === 1 ? '' : 's'}; gap ${naira(r.gapMonthly)}/month ≈ ${r.estatesNeeded.toLocaleString()} estates at the average plan (${naira(r.avgPlanPrice)}). ${r.comped} site${r.comped === 1 ? ' is' : 's are'} on a free comp worth ${naira(r.compedWorth)}/month if converted${r.compsEnding.length ? `; comps ending within 45 days: ${r.compsEnding.map((x) => `${x.name} (${new Date(x.endsAt).toDateString()}, ${naira(x.worth)}/mo)`).join(', ')}` : ''}. Dues collected through the app in 30 days: ${r.dues30.count} payments, ${naira(r.dues30.amount)} (${naira(r.dues30.viaPaystack)} via Paystack). Plans: ${r.plans.join(', ')}.`] : []),
+    `GOAL: ${m.goal.payingLagos} of ${m.goal.target} paying Lagos estates (cash, not comps; ${m.goal.compedLagos || 0} more on free comps), ${m.goal.daysLeft} days left (deadline ${m.goal.deadline}). ${m.goal.lagosEstates} Lagos estates signed up in total.`,
     `Website (area-connector.com): ${m.site.views24} page views in the last 24 h; ${m.site.views7} in 7 days (${c(m.site.viewsChange)} vs the week before); ${m.site.visitors7} unique visitors in 7 days (${c(m.site.visitorsChange)}).`,
     `Where visitors come from (7 days): ${m.site.channels.map((x) => `${x.key} ${x.n}`).join(', ') || 'no data'}. Top referrers: ${m.site.referrers.map((x) => `${x.key} ${x.n}`).join(', ') || 'none'}.`,
     `Top pages (7 days): ${m.site.pages.map((x) => `${x.key} ${x.n}`).join(', ') || 'none'}.`,
@@ -106,4 +153,4 @@ function brief(m) {
   ].join('\n');
 }
 
-module.exports = { snapshot, quietSites, brief };
+module.exports = { snapshot, quietSites, brief, revenueSnapshot, naira, TARGET_2027 };

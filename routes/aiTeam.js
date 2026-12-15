@@ -55,6 +55,7 @@ router.get('/overview', async (req, res) => {
     res.set('Cache-Control', 'no-store').json({
       enabled: R.isEnabled(), ai: isAiConfigured(), waiting, agents, settings,
       metrics: await R.metrics().catch(() => null), latestReports: reports,
+      playbook: (await require('../models/AppConfig').findOne({ key: require('../services/team/learn').PLAYBOOK_KEY }).lean().catch(() => null))?.value || null,
       schedule: { morning: '07:00', standup: '09:00', tz: 'Africa/Lagos' },
     });
   } catch (err) { fail(res, err); }

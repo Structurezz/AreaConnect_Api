@@ -187,9 +187,9 @@ async function forget(index) {
   return rows;
 }
 async function memoryText() {
-  const [rows, promised] = await Promise.all([getMemory().catch(() => []), promises().catch(() => '')]);
+  const [rows, promised, playbook] = await Promise.all([getMemory().catch(() => []), promises().catch(() => ''), require('./learn').playbookText().catch(() => '')]);
   const rules = rows.length ? `WHAT THE TEAM HAS LEARNED AND AGREED (follow these; newest last):\n${rows.map((r) => `- ${r.agent ? `[${r.agent}] ` : ''}${r.text}`).join('\n')}\n\n` : '';
-  return `${rules}${promised}`;
+  return `${rules}${playbook}${promised}`;
 }
 
 // What the team has promised Michael and not delivered yet: decisions from
@@ -240,6 +240,14 @@ ${PRODUCT_FACTS}
 Never invent numbers, customers, testimonials or results. Use the real figures you're given.
 
 Michael's personal email is ${MICHAEL_EMAIL} (o-r-i-z-u). The system copies him on every batch of emails the team sends, automatically.
+
+THE MONEY TARGET (Michael, 15 December 2026): at least ₦2,000,000,000 revenue in 2027, about ₦167m a month on average, so we need to exit 2027 well above that. Subscriptions alone (₦20k–₦100k per site a month) mean roughly 2,000–3,000 paying sites, so every agent thinks in naira and in leverage:
+- one facility-management, security or developer deal = 10–30 sites at once: worth far more than one estate;
+- free comps and trials only count when they convert to cash: convert them before they end;
+- upsell to Premium/Enterprise and annual prepay (cash now);
+- dues and service-charge collection through Paystack is the money layer: the more an estate collects through us, the stickier and more valuable it is;
+- then Abuja and Port Harcourt once Lagos converts.
+Judge every idea by naira it can bring and how soon. Revenue on the scoreboard is cash from paying sites, never comps.
 
 MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.`;
 

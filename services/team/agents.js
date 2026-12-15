@@ -260,8 +260,9 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' }, ...reachableQuery }).sort({ createdAt: 1 }).limit(room + 60).lean()).filter((p) => realName(p.name) && !isGenericEmail(p.email) && !held.has(String(p._id)));
         const isLagos = (p) => /lagos/i.test(p.state || '') || /lagos|lekki|ajah|ikoyi|victoria island|ikeja|magodo|gbagada|surulere|yaba/i.test(p.city || '');
         // Only addresses that can receive mail (dead domains are marked and skipped).
-        const list = (await reachable([...fresh.filter(isLagos), ...fresh.filter((p) => !isLagos(p))].slice(0, room + 20))).slice(0, room);
-        if (!list.length) return { summary: 'No new prospects to email; the next search will find more' };
+        // Lagos only (the plan; 62% of pitches went outside Lagos in Nov–Dec for nothing).
+        const list = (await reachable(fresh.filter(isLagos).slice(0, room + 20))).slice(0, room);
+        if (!list.length) return { summary: 'No new Lagos prospects with a personal address to email; the next search will find more' };
         return {
           summary: `Ready to email ${list.length} new prospect${list.length === 1 ? '' : 's'} the AreaConnector pitch`,
           approval: { prospects: list.map((p) => ({ id: String(p._id), name: p.name, company: p.company, email: p.email, city: p.city })) },
@@ -291,7 +292,8 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         const pending = !ctx.settings.autopilot?.tunde && await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'Yesterday\'s follow-ups are still waiting for your approval' };
         const held = await waitingIds('follow-up');
-        const due = (await reachable((await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null, ...reachableQuery }).sort({ emailSentAt: 1 }).limit(30).lean()).filter((p) => !held.has(String(p._id)) && !isGenericEmail(p.email)))).slice(0, 10);
+        const due = (await reachable((await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null, type: { $ne: 'government' }, ...reachableQuery }).sort({ emailSentAt: 1 }).limit(80).lean())
+          .filter((p) => !held.has(String(p._id)) && !isGenericEmail(p.email) && (/lagos/i.test(p.state || '') || LAGOS_RE.test(p.city || ''))))).slice(0, 10);
         if (!due.length) return { summary: 'No one is due a follow-up today' };
         let emails;
         if (isAiConfigured()) {
@@ -462,6 +464,11 @@ const bayo = {
       // Decisions from meetings don't die when the call ends: every two hours
       // Bayo checks each open promise against the real work and numbers, and
       // whoever owns a stalled one gets their next concrete task.
+      // Results → the playbook every agent reads (services/team/learn.js).
+      key: 'learn', title: 'Morning lesson: what our results say works', at: ['07:00'], assignable: true, inputs: 'days (optional, default 30)',
+      run: (ctx, input) => require('./learn').learn(ctx, input),
+    },
+    {
       key: 'chase', title: 'Chase what the team promised Michael', every: 120,
       async run(ctx) {
         if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
@@ -655,7 +662,7 @@ async function emailCandidates(agent, ctx) {
       .sort({ createdAt: -1 }).limit(300).select('name title company city state type status email emailSentAt followedUpAt').lean();
     const isLagos = (p) => /lagos/i.test(p.state || '') || LAGOS_RE.test(p.city || '');
     const ok = rows.filter((p) => realName(p.name) && !isGenericEmail(p.email));
-    return [...ok.filter(isLagos), ...ok.filter((p) => !isLagos(p))].slice(0, 60).map((p) => ({
+    return ok.filter(isLagos).slice(0, 60).map((p) => ({
       kind: 'prospect', id: String(p._id), name: p.name, company: p.company, email: p.email,
       about: `${p.name}${p.title ? `, ${p.title}` : ''} at ${p.company} (${p.type || 'prospect'}, ${p.city || p.state || 'Nigeria'}); ${p.emailSentAt ? `pitched ${new Date(p.emailSentAt).toDateString()}${p.followedUpAt ? `, followed up ${new Date(p.followedUpAt).toDateString()}` : ', no follow-up yet'}, no reply` : 'never emailed'}`,
     }));
