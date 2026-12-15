@@ -7,7 +7,7 @@
 //               ₦30k up to 1,000, Premium ₦60k above
 //   university  ₦1,500 per student a year (min ₦3m/year), Enterprise features
 //   hotel       ₦1,500 per room a month (min ₦50k), Premium features
-//   hospital    ₦2,000 per bed a month (min ₦100k), Premium features
+//   hospital    FREE, any number of beds, Premium features (Michael, 15 Dec)
 //   industrial  the highest: ₦500k (<200 staff), ₦1m (<1,000), ₦2m (1,000+)
 //               a month per site, Enterprise features
 //
@@ -33,7 +33,10 @@ const SECTORS = {
   },
   university: { unit: 'student', units: 'students', model: 'per_unit', key: 'university', plan: 'enterprise', name: 'Campus', perUnitYear: 1500, minYear: 3_000_000 },
   hotel: { unit: 'room', units: 'rooms', model: 'per_unit', key: 'hotel', plan: 'premium', name: 'Hotel', perUnitMonth: 1500, minMonth: 50_000 },
-  hospital: { unit: 'bed', units: 'beds', model: 'per_unit', key: 'hospital', plan: 'premium', name: 'Hospital', perUnitMonth: 2000, minMonth: 100_000 },
+  hospital: {
+    unit: 'bed', units: 'beds', model: 'tiers',
+    tiers: [{ key: 'hospital', plan: 'premium', name: 'Hospital', monthly: 0, note: 'Free for hospitals, any number of beds, Premium features' }],
+  },
   industrial: {
     unit: 'staff member', units: 'staff', model: 'size_tier', plan: 'enterprise',
     tiers: [
@@ -104,7 +107,7 @@ function factsText() {
     '- Schools (primary/secondary): Starter FREE up to 300 students; Growth ₦30,000 a month up to 1,000 students; Premium ₦60,000 a month.',
     '- Universities: ₦1,500 per student a year (minimum ₦3m a year), every feature.',
     '- Hotels: ₦1,500 per room a month (minimum ₦50,000).',
-    '- Hospitals: ₦2,000 per bed a month (minimum ₦100,000).',
+    '- Hospitals: FREE, any size, with the Premium feature set.',
     '- Industrial sites (our top tier): ₦500,000 a month under 200 staff, ₦1m under 1,000, ₦2m for 1,000+ staff, every feature.',
   ].join('\n');
 }

@@ -275,7 +275,7 @@ exports.initializeUpgrade = async (req, res) => {
       if (!q) return res.status(400).json({ success: false, message: 'That plan doesn\'t fit your site\'s size: pick another' });
       if (q.offer.free) {
         await Subscription.findOneAndUpdate({ estateId }, { planId: q.offer.planId, cycle, status: 'active', free: true, agreedAmount: 0, offerKey: q.offer.key, startDate: new Date(), nextBillingDate: null, updatedBy: req.user._id }, { upsert: true });
-        return res.json({ success: true, free: true, message: `You're on ${q.offer.name}, free for schools` });
+        return res.json({ success: true, free: true, message: `You're on ${q.offer.name}, free` });
       }
       return startPayment(req, res, { estateId, plan: await Plan.findById(q.offer.planId), cycle, billingModel: 'flat', residentCount: 0, amount: q.amount, offerKey: q.offer.key });
     }
