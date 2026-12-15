@@ -26,10 +26,12 @@ async function ask(schema, prompt, temperature) {
   return JSON.parse(result.response.text().replace(/```json|```/g, '').trim());
 }
 
-const BRAND = `You are the social media manager for AreaConnector, a Nigerian visitor, security and payments platform (area-connector.com) for estates, universities, schools, hotels, industrial sites and hospitals. Your job is to grow the Facebook and Instagram audience: managers who might sign up, and the residents, students, parents and staff who use the apps.
+// An object so the price lines are read fresh each time it's interpolated
+// (sector prices are adjustable from the admin).
+const BRAND = { toString: () => `You are the social media manager for AreaConnector, a Nigerian visitor, security and payments platform (area-connector.com) for estates, universities, schools, hotels, industrial sites and hospitals. Your job is to grow the Facebook and Instagram audience: managers who might sign up, and the residents, students, parents and staff who use the apps.
 
 Only these product facts are true; never claim anything beyond them:
-${PRODUCT_FACTS}`;
+${PRODUCT_FACTS}` };
 
 const RULES = `Tone: warm, witty and confident, like a smart Lagos brand people enjoy following. Nigerian context is welcome (Lagos traffic, NEPA/generators, the estate WhatsApp group, the gateman, dispatch riders) and a light touch of Pidgin is fine, but keep it kind.
 Never: invent statistics, customers, testimonials, prizes, giveaways, discounts or deadlines; mention politics or religion; mock any group; talk about real people.`;

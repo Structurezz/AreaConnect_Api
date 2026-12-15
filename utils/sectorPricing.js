@@ -14,14 +14,19 @@
 // Annual = 12 months less 20%, except universities, whose price is yearly.
 // Existing subscriptions keep what they pay (Subscription.agreedAmount is
 // only set on new sign-ups and upgrades).
+//
+// These are the defaults. The super admin adjusts prices on the admin Plans
+// page; the changes live in AppConfig 'pricing.sectors' and are merged over
+// the defaults (cached for a minute).
 
 const Plan = require('../models/Plan');
+const AppConfig = require('../models/AppConfig');
 const { normType } = require('./siteTypes');
 
 const ANNUAL_FACTOR = 0.8;
 const yearOf = (monthly) => Math.round(monthly * 12 * ANNUAL_FACTOR);
 
-const SECTORS = {
+const DEFAULTS = {
   estate: { unit: 'home', units: 'homes', model: 'plans' },
   school: {
     unit: 'student', units: 'students', model: 'tiers',
@@ -49,11 +54,72 @@ const SECTORS = {
 
 const fmt = (n) => `₦${Math.round(n).toLocaleString('en-NG')}`;
 
+// ── Admin adjustments ─────────────────────────────────────────────────────
+const KEY = 'pricing.sectors';
+const PER_UNIT_FIELDS = ['perUnitYear', 'minYear', 'perUnitMonth', 'minMonth'];
+const TIER_FIELDS = ['name', 'note', 'monthly', 'maxSize'];
+const num = (v) => (v === '' || v == null ? null : Math.max(0, Math.round(Number(v)) || 0));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+// Defaults with the saved adjustments laid over them (only the price fields).
+function merge(saved = {}) {
+  const out = clone(DEFAULTS);
+  for (const [type, s] of Object.entries(out)) {
+    const v = saved?.[type];
+    if (!v) continue;
+    if (s.tiers && Array.isArray(v.tiers)) {
+      for (const t of s.tiers) {
+        const st = v.tiers.find((x) => x?.key === t.key);
+        if (!st) continue;
+        if (st.monthly != null) t.monthly = num(st.monthly);
+        if ('maxSize' in st) { if (st.maxSize) t.maxSize = num(st.maxSize); else delete t.maxSize; }
+        if (typeof st.name === 'string' && st.name.trim()) t.name = st.name.trim().slice(0, 60);
+        if (typeof st.note === 'string') t.note = st.note.trim().slice(0, 140);
+      }
+    }
+    for (const f of PER_UNIT_FIELDS) if (f in s && v[f] != null) s[f] = num(v[f]);
+  }
+  return out;
+}
+
+let current = clone(DEFAULTS);
+let loadedAt = 0;
+async function sectors() {
+  if (Date.now() - loadedAt > 60_000) {
+    const doc = await AppConfig.findOne({ key: KEY }).lean().catch(() => null);
+    current = merge(doc?.value);
+    loadedAt = Date.now();
+  }
+  return current;
+}
+
+// Save the admin's adjustments (only price fields are kept). Returns the table.
+async function saveSectors(body = {}, by = null) {
+  const value = {};
+  for (const [type, s] of Object.entries(DEFAULTS)) {
+    const v = body?.[type];
+    if (!v || s.model === 'plans') continue;
+    const row = {};
+    if (s.tiers && Array.isArray(v.tiers)) row.tiers = v.tiers.filter((t) => s.tiers.some((d) => d.key === t?.key)).map((t) => Object.fromEntries(['key', ...TIER_FIELDS].filter((f) => f in t).map((f) => [f, f === 'key' || f === 'name' || f === 'note' ? String(t[f] ?? '') : num(t[f])])));
+    for (const f of PER_UNIT_FIELDS) if (f in s && v[f] != null) row[f] = num(v[f]);
+    value[type] = row;
+  }
+  await AppConfig.updateOne({ key: KEY }, { $set: { value, updatedBy: by } }, { upsert: true, strict: false });
+  loadedAt = 0;
+  return sectors();
+}
+
+// The live table for the admin: { sectors, defaults, annualFactor }.
+async function pricingTable() {
+  return { sectors: await sectors(), defaults: DEFAULTS, annualFactor: ANNUAL_FACTOR };
+}
+
 // Every offer this site can take, priced for its size:
 // [{ key, planId, planSlug, name, monthly, annual, free, note, unit, perUnit, features }]
 async function offersFor(siteType, size = 0) {
   const type = normType(siteType);
-  const s = SECTORS[type] || SECTORS.estate;
+  const all = await sectors();
+  const s = all[type] || all.estate;
   const n = Math.max(0, Math.round(Number(size) || 0));
   const plans = await Plan.find({ isActive: true }).sort({ sortOrder: 1 }).lean();
   // The live plans' slugs differ from their names (Starter is "professional"…).
@@ -99,17 +165,25 @@ async function quote(siteType, key, size, cycle = 'monthly') {
   return { offer: o, amount: cycle === 'annual' ? o.annual : o.monthly };
 }
 
-// One line per sector for prompts (the AI team's sales facts).
+// One line per sector for prompts (the AI team's sales facts). Uses the last
+// loaded table (sectors() refreshes it), so it stays sync.
 function factsText() {
+  const S = current;
+  const tierLine = (tiers, unit) => tiers.map((t) => `${t.name} ${t.monthly ? `${fmt(t.monthly)} a month` : 'FREE'}${t.maxSize ? ` up to ${t.maxSize.toLocaleString('en-NG')} ${unit}` : ''}`).join('; ');
+  const perUnit = (x) => (x.perUnitYear != null ? `${fmt(x.perUnitYear)} per ${x.unit} a year (minimum ${fmt(x.minYear)} a year)` : `${fmt(x.perUnitMonth)} per ${x.unit} a month (minimum ${fmt(x.minMonth)})`);
+  const flatOrTiers = (x) => (x.tiers.length === 1 && !x.tiers[0].monthly ? `FREE, any size, with the Premium feature set` : tierLine(x.tiers, x.units));
   return [
     'Pricing by kind of site (14-day free trial on paid plans; annual = 20% off, except universities which are priced per year):',
     '- Estates: Starter ₦20,000, Growth ₦47,000, Premium ₦80,000 a month; Enterprise for big estates.',
-    '- Schools (primary/secondary): Starter FREE up to 300 students; Growth ₦30,000 a month up to 1,000 students; Premium ₦60,000 a month.',
-    '- Universities: ₦1,500 per student a year (minimum ₦3m a year), every feature.',
-    '- Hotels: ₦1,500 per room a month (minimum ₦50,000).',
-    '- Hospitals: FREE, any size, with the Premium feature set.',
-    '- Industrial sites (our top tier): ₦500,000 a month under 200 staff, ₦1m under 1,000, ₦2m for 1,000+ staff, every feature.',
+    `- Schools (primary/secondary): ${tierLine(S.school.tiers, 'students')}. The free Starter is for schools only.`,
+    `- Universities: ${perUnit(S.university)}, every feature.`,
+    `- Hotels: ${perUnit(S.hotel)}.`,
+    `- Hospitals: ${flatOrTiers(S.hospital)}.`,
+    `- Industrial sites (our top tier): ${tierLine(S.industrial.tiers, 'staff')}, every feature.`,
   ].join('\n');
 }
 
-module.exports = { SECTORS, offersFor, quote, factsText, ANNUAL_FACTOR };
+// Load the saved table at boot so factsText() is right from the start.
+setTimeout(() => sectors().catch(() => {}), 5_000).unref?.();
+
+module.exports = { SECTORS: DEFAULTS, DEFAULTS, sectors, saveSectors, pricingTable, offersFor, quote, factsText, ANNUAL_FACTOR };

@@ -41,6 +41,8 @@ router.get('/upgrade/verify/:reference', authenticate, authorize('estate_manager
 // Admin only
 const adminOnly = [authenticate, authorize('super_admin')];
 
+router.get('/sector-pricing', ...adminOnly, ctrl.getSectorPricing);
+router.put('/sector-pricing', ...adminOnly, ctrl.updateSectorPricing);
 router.get('/', ...adminOnly, ctrl.getAllPlans);
 router.post('/', ...adminOnly, ctrl.createPlan);
 router.put('/:id', ...adminOnly, ctrl.updatePlan);

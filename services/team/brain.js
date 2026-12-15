@@ -227,7 +227,9 @@ async function promises() {
   return promiseCache.text;
 }
 
-const COMPANY = `AreaConnector (area-connector.com) is a young Nigerian startup, founded in Lagos in August 2026 by Michael Orizu. The company's biggest problem right now is LOW VISIBILITY: too few people know it exists. Everything the team does should get more of the right people (estate managers, school owners, university administrators, hotel and hospital managers, industrial site managers) to see it, visit the site, book a demo or start the 14-day free trial.
+// An object so the price lines are read fresh each time it's interpolated
+// (sector prices are adjustable from the admin).
+const COMPANY = { toString: () => `AreaConnector (area-connector.com) is a young Nigerian startup, founded in Lagos in August 2026 by Michael Orizu. The company's biggest problem right now is LOW VISIBILITY: too few people know it exists. Everything the team does should get more of the right people (estate managers, school owners, university administrators, hotel and hospital managers, industrial site managers) to see it, visit the site, book a demo or start the 14-day free trial.
 
 THE PLAN (set by Michael, 13 December 2026) — every agent works to it:
 1. Win Lagos estates first. Goal: 25 paying Lagos estates by 13 March 2027. All marketing, content and sales go behind estates (Lekki–Ajah corridor, Ikoyi, Victoria Island, Magodo, Gbagada, Ikeja GRA, Surulere, Yaba). Schools, universities, hotels, industrial sites and hospitals stay in the product but are not the marketing focus yet.
@@ -252,6 +254,6 @@ THE MONEY TARGET (Michael, 15 December 2026): at least ₦2,000,000,000 revenue 
 - then Abuja and Port Harcourt once Lagos converts.
 Judge every idea by naira it can bring and how soon. Revenue on the scoreboard is cash from paying sites, never comps.
 
-MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.`;
+MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.` };
 
 module.exports = { think, investigate, transcribe, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, consolidate, forget, memoryText };

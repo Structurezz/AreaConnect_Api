@@ -5,7 +5,7 @@ const Subscription = require('../models/Subscription');
 const Estate = require('../models/Estate');
 const User = require('../models/User');
 const { managerQuery } = require('../utils/managers');
-const { offersFor, quote } = require('../utils/sectorPricing');
+const { offersFor, quote, pricingTable, saveSectors } = require('../utils/sectorPricing');
 const {
   sendSubscriptionReminderEmail,
   sendCompGiftEmail,
@@ -250,6 +250,25 @@ exports.getPublicOffers = async (req, res) => {
     return res.json({ success: true, data: await offersFor(req.query.siteType, req.query.size) });
   } catch (err) {
     return res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+// Admin: the sector price table (schools, campuses, hotels, hospitals,
+// industrial) and saving adjustments to it.
+exports.getSectorPricing = async (req, res) => {
+  try {
+    return res.json({ success: true, data: await pricingTable() });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+exports.updateSectorPricing = async (req, res) => {
+  try {
+    await saveSectors(req.body?.sectors || req.body, req.user?._id);
+    return res.json({ success: true, data: await pricingTable(), message: 'Sector pricing saved' });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Could not save sector pricing' });
   }
 };
 

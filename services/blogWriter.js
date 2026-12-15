@@ -13,7 +13,7 @@ const CATEGORIES = ['Guide', 'Security', 'Payments', 'Community', 'Management', 
 const WAT_OFFSET_MS = 60 * 60_000;
 
 // What AreaConnector actually does — the only product facts articles may state.
-const PRODUCT_FACTS = `
+const PRODUCT_BASE = `
 AreaConnector is a visitor, security and payments platform built in Lagos, Nigeria (founded August 2026) for estates, universities and polytechnics, primary and secondary schools, hotels, industrial sites and offices, and hospitals. A site picks its type and the apps use its words (residents/units, students/hostel rooms or classes, guests/rooms, employees/departments, patients/wards) and switch on the right features. Three apps:
 - AreaConnector Admin (web, for managers and administrators): members and units (CSV bulk invite), site type and modules, Google Maps site map with halls, buildings and gates, staff roles (doctors, nurses, lecturers, hall wardens, teachers, front desk, housekeeping, supervisors, safety officers) with alert routing, guard and porter management, payment schedules (service charge, school or hostel fees, bills) with Paystack collection, wallet with bank withdrawals, announcements with read receipts, live alerts, visitor oversight and blacklist, rules/constitution upload, analytics, in-app calls, multi-site on Enterprise.
 - AreaMates (iOS, Android, web, for residents, students, parents, guests, employees, patients and next of kin): visitor passes with QR code and 6-digit code shareable on WhatsApp with Google Maps directions to the right building, instant passes, pass types (visitor, delivery, contractor, supplier, authorised school pickup, patient visit), paying bills and fees with Paystack (card, transfer, USSD) with invoices and receipts, SOS button (security, fire, medical), personal safety tools ("I'm being followed" silent alarm, live location sharing with security, gate watch), requests to staff (housekeeping, room service, repairs, call a nurse, sick bay, hostel repair), emergency roll-call ("I'm safe" / "I need help"), household or family accounts with limited access, in-app calls, group chat and direct messages, marketplace with escrow, community lounge (feed, stories, events, polls), push notifications.
@@ -26,7 +26,10 @@ Sector specifics:
 - Industrial sites and offices: employees and departments, contractor and supplier passes with safety induction, deliveries and vehicle log, shift check, incident and hazard reporting, emergency roll-call.
 - Hospitals: patients and staff, wards, patient-visit passes, visiting hours and visitor limits, care teams (doctors and nurses), call-a-nurse requests, admission and discharge dates.
 - Nkechi: built-in AI assistant in the chat.
-`.trimEnd() + `\n- ${require('../utils/sectorPricing').factsText().split('\n').join('\n  ')}\n`;
+`.trimEnd();
+// The price lines come from utils/sectorPricing (adjustable from the admin), so
+// this is read fresh each time it's interpolated into a prompt.
+const PRODUCT_FACTS = { toString: () => `${PRODUCT_BASE}\n- ${require('../utils/sectorPricing').factsText().split('\n').join('\n  ')}\n` };
 
 // Who each article is for. The writer rotates through these so every
 // solution gets articles, using that sector's own words.
