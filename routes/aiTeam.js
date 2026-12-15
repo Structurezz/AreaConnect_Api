@@ -1,4 +1,4 @@
-// Admin → AI team (super admins only): the six agents' live status, feed,
+// Admin → AI team (super admins only): the seven agents' live status, feed,
 // tasks waiting for approval, morning reports and standups, and controls
 // (run a job now, give an instruction, pause, autopilot).
 

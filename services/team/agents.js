@@ -1,4 +1,4 @@
-// The AI team: six agents, each with jobs that do real work on the
+// The AI team: seven agents, each with jobs that do real work on the
 // platform. The runner (runner.js) runs scheduled jobs on time, Lagos time,
 // around the clock, plus anything the standup, another agent or the admin
 // asks for.
@@ -380,7 +380,7 @@ You are Kemi, AreaConnector's content and SEO marketer. ${kemi.expertise}
 Goal (the plan): articles that rank on Google and bring LAGOS ESTATE decision-makers to area-connector.com: estate and facility managers, residents' association chairmen and excos, property developers, security companies, and residents who'll push their estate to adopt it.
 What's working on the site:
 ${M.brief(m)}
-Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 5 estate article ideas with clear search intent that we have NOT covered.${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles:
+Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 5 estate article ideas with clear search intent that we have NOT covered.${await (async () => { const w = (await getCfg('team.marketing.brief', null))?.week; return w ? ` Chidi (marketing manager) set this week's themes; lean towards them where people really search for it: ${w}` : ''; })()}${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles:
 ${titles.map((t) => `- ${t}`).join('\n')}
 Return ONLY JSON: [{"title": string (sentence case, contains the search phrase), "category": "Guide"|"Security"|"Payments"|"Community"|"Management"|"Product", "sector": "estate", "keyword": string, "why": string}]`, { search: true, temperature: 0.6, timeoutMs: 90_000 });
         const ideas = (Array.isArray(plan) ? plan : []).filter((p) => p.title && p.category).slice(0, 5);
@@ -631,7 +631,8 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
 };
 
 const { funmi } = require('./qa');
-const AGENTS = [bayo, ada, tunde, kemi, ngozi, funmi];
+const { chidi } = require('./marketing');
+const AGENTS = [bayo, chidi, ada, tunde, kemi, ngozi, funmi];
 
 // Sub-agents: which of its lead's jobs each may run, and how its focus (plain
 // words) becomes that job's input.

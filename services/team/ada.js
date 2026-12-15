@@ -100,6 +100,7 @@ async function trendPost(ctx) {
 
 You are Ada, AreaConnector's social media manager. ${require('./agents').byKey.ada.expertise}
 
+${await require('./marketing').briefText()}
 Today is ${day}. Search the web and social media for what people in Nigeria, especially Lagos, are talking about TODAY or this week: trending topics, viral moments, memes, big matches, holidays and seasons (e.g. December visitors and owambe season), Lagos news people chat about (traffic, rain, light, security, estates, rent).
 Pick the ONE trend that AreaConnector can join naturally and in good taste, tied to life in estates, gates, visitors, neighbours, security or service charges. Never touch tragedies, deaths, crime victims, politics, religion, tribe or anything divisive; if nothing safe is trending, use a seasonal moment.
 Then write the post. Choose the format that fits:
@@ -142,6 +143,7 @@ async function writeCaption(row, { note } = {}) {
 
 You are Ada, the best social media manager in the world, writing for AreaConnector's Instagram (Lagos estates, gates, visitors, levies, neighbours). ${require('./agents').byKey.ada.expertise}
 
+${await require('./marketing').briefText()}
 The post: a ${row.postAs === 'video' ? 'Reel' : 'picture'} (${row.format}${row.topic ? `: ${row.topic}` : ''}) about "${what}".
 The facts you may use (the only product claims allowed; don't add features, prices or numbers):
 """${original.replace(/https?:\/\/\S+/g, '').replace(/(^|\s)#\w+/g, '').slice(0, 1500)}"""

@@ -113,7 +113,7 @@ async function transcribe(buffer, mimeType = 'audio/wav') {
   const model = getClient().getGenerativeModel({ model: MODEL, generationConfig: { temperature: 0, thinkingConfig: { thinkingBudget: 0 } } });
   const res = await withTimeout(model.generateContent([
     { inlineData: { mimeType, data: buffer.toString('base64') } },
-    { text: 'Transcribe exactly what the speaker says. They are a Nigerian founder talking to their team; it may include Nigerian English or Pidgin and names like Bayo, Ada, Tunde, Kemi, Ngozi, Funmi, AreaConnector, Lekki, Ajah. Return ONLY the words spoken, no labels or notes. If nothing intelligible is said, return an empty string.' },
+    { text: 'Transcribe exactly what the speaker says. They are a Nigerian founder talking to their team; it may include Nigerian English or Pidgin and names like Bayo, Chidi, Ada, Tunde, Kemi, Ngozi, Funmi, AreaConnector, Lekki, Ajah. Return ONLY the words spoken, no labels or notes. If nothing intelligible is said, return an empty string.' },
   ]), 30_000);
   return res.response.text().replace(/^["'\s]+|["'\s]+$/g, '').trim();
 }
@@ -167,7 +167,7 @@ Rewrite it as a clean rulebook of at most 20 rules:
 - drop chit-chat, questions and one-off requests that are already done;
 - never turn "send Michael a copy" into "wait for Michael's approval": sales and customer emails go out on autopilot once Funmi passes them;
 - each rule is one self-contained sentence, tagged with the agent it applies to (or null for everyone).
-Return ONLY JSON: {"rules": [{"text": string, "agent": "bayo"|"ada"|"tunde"|"kemi"|"ngozi"|"funmi"|null}]}`, { temperature: 0.1, smart: true, memory: false }).catch(() => null);
+Return ONLY JSON: {"rules": [{"text": string, "agent": "bayo"|"chidi"|"ada"|"tunde"|"kemi"|"ngozi"|"funmi"|null}]}`, { temperature: 0.1, smart: true, memory: false }).catch(() => null);
   const rules = (r?.rules || []).filter((x) => x?.text).slice(0, 20).map((x) => ({ text: String(x.text).slice(0, 300), agent: x.agent || null, by: 'consolidated', at: new Date() }));
   if (rules.length < 3 || dryRun) return rules.length < 3 ? rows : rules;
   await AppConfig.updateOne({ key: MEMORY_KEY }, { $set: { value: rules } }, { upsert: true });
