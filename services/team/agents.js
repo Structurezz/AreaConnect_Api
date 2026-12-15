@@ -48,6 +48,14 @@ async function sendPersonal(msg) {
   return res;
 }
 
+// Tunde's emails to prospects always go in the pitch template (logo, the
+// moving AreaMates phone, buttons, Michael's photo): Michael's rule, Dec 2026.
+async function sendTemplated(msg) {
+  const { sendTemplatedEmail } = require('../emailService');
+  if (!process.env.RESEND_API_KEY) throw new Error('RESEND_API_KEY not set');
+  return sendTemplatedEmail(msg);
+}
+
 // ════════════════════════════════════════════════════════════════════
 // Ada: social media manager
 // ════════════════════════════════════════════════════════════════════
@@ -325,7 +333,7 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
           const pr = await Prospect.findById(e.id);
           if (!pr || pr.followedUpAt || pr.status !== 'contacted') { out.skipped.push({ id: e.id, why: 'already followed up or replied' }); continue; }
           try {
-            await sendPersonal({ to: pr.email, subject: e.subject, text: e.text });
+            await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text });
             pr.followedUpAt = new Date(); await pr.save();
             out.sent.push(e.id);
           } catch (err) { out.failed.push({ id: e.id, error: err.message }); console.warn('[team] follow-up to', pr.email, err.message); }
@@ -742,7 +750,7 @@ Return ONLY JSON: {"emails": [{"n": number, "subject": string, "text": string}],
           if (e.kind === 'prospect') {
             const pr = await Prospect.findById(e.id);
             if (!pr || ['bounced', 'undeliverable', 'no_domain', 'sample'].includes(pr.emailStatus) || ['converted', 'declined'].includes(pr.status)) { out.skipped.push({ id: e.id, why: 'no longer someone to email' }); continue; }
-            await sendPersonal({ to: pr.email, subject: e.subject, text: e.text });
+            await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text });
             if (!pr.emailSentAt) Object.assign(pr, { emailSentAt: new Date(), status: 'contacted' });
             else pr.followedUpAt = new Date();
             await pr.save();

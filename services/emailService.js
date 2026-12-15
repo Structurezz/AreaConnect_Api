@@ -1385,6 +1385,74 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
   return { sent: true };
 };
 
+// ── Tunde's written emails in the pitch template ─────────────────────────
+// Follow-ups and agreed emails to prospects: the AI-written message for this
+// person, in the same look as the pitch (logo, the live AreaMates phone GIF,
+// the two buttons, Michael's photo and sign-off, the quiet opt-out).
+// preview: true returns the message without sending it.
+const sendTemplatedEmail = async ({ to, name, company, subject, text, preview = false }) => {
+  if (!process.env.RESEND_API_KEY && !preview) return { skipped: true };
+  const REPLY_TO = 'michael@area-connector.com';
+  const REGISTER = 'https://manager.area-connector.com/register';
+  const C = { ink: '#0F172A', body: '#475569', muted: '#94A3B8', line: '#E2E8F0', green: '#10B981', greenDark: '#059669' };
+  const org = escapeHtml(company || 'your site');
+  const about = company ? ` (${company})` : '';
+  const reply = (subj, body) => `mailto:${REPLY_TO}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`;
+  const paras = String(text || '').trim().split(/\n{2,}/).map((p) =>
+    `<p style="margin:0 0 14px;font-size:16px;line-height:1.7;color:${C.body};">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
+  const message = {
+    from: FROM(), reply_to: REPLY_TO, to, subject,
+    attachments: getPitchAssets(),
+    html: `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light">
+<title>AreaConnector</title>
+<style>@media only screen and (max-width:640px){.stack{display:block !important;width:100% !important;padding-left:0 !important;padding-right:0 !important;}.phone-col{padding:24px 0 0 !important;}}</style></head>
+<body style="margin:0;padding:0;background:#FFFFFF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;color:${C.ink};">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(String(text || '').replace(/\s+/g, ' ').slice(0, 120))}</div>
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#FFFFFF;"><tr><td align="left" style="padding:28px 32px 36px;text-align:left;">
+  <table cellpadding="0" cellspacing="0" style="margin:0 0 28px;"><tr>
+    <td style="vertical-align:middle;padding-right:10px;"><img src="cid:ac-logo" width="36" height="36" alt="AreaConnector" style="display:block;border:0;border-radius:9px;"></td>
+    <td style="vertical-align:middle;font-size:18px;font-weight:800;letter-spacing:-0.02em;color:${C.ink};">Area<span style="color:${C.green};">Connector</span></td>
+  </tr></table>
+  <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 26px;"><tr>
+    <td class="stack" valign="top" style="padding:0 32px 0 0;">
+      <div style="font-size:12px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:${C.green};margin:0 0 12px;">For ${org}</div>
+      ${paras}
+    </td>
+    <td class="stack phone-col" width="300" valign="top" style="width:300px;padding:0;">
+      <a href="https://area-connector.com" style="display:inline-block;text-decoration:none;">
+        <img src="cid:ac-phone" width="300" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:300px;max-width:100%;height:auto;">
+      </a>
+      <div style="font-size:12px;color:${C.muted};margin-top:6px;">Live on a member’s phone &middot; AreaMates</div>
+    </td>
+  </tr></table>
+  <table cellpadding="0" cellspacing="0" style="margin:0 0 32px;"><tr>
+    <td style="padding:0 10px 10px 0;"><a href="https://area-connector.com/contact#book-demo" style="display:inline-block;background:${C.green};color:#FFFFFF;font-size:15px;font-weight:700;text-decoration:none;padding:13px 22px;border-radius:999px;">Book a 15-min walkthrough &rarr;</a></td>
+    <td style="padding:0 0 10px;"><a href="${REGISTER}" style="display:inline-block;background:#FFFFFF;color:${C.greenDark};font-size:15px;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:999px;border:1px solid #A7F3D0;">Start free</a></td>
+  </tr></table>
+  <table cellpadding="0" cellspacing="0" style="border-top:1px solid ${C.line};width:100%;"><tr>
+    <td width="68" valign="top" style="padding-top:22px;"><img src="cid:ac-michael" width="56" height="56" alt="Michael Orizu" style="display:block;border:0;border-radius:50%;"></td>
+    <td valign="top" style="padding-top:22px;">
+      <div style="font-size:15px;font-weight:700;color:${C.ink};">Michael Orizu</div>
+      <div style="font-size:13px;color:${C.muted};">Founder, AreaConnector &middot; <a href="mailto:${REPLY_TO}" style="color:${C.greenDark};text-decoration:none;">${REPLY_TO}</a></div>
+    </td>
+  </tr></table>
+  <p style="margin:30px 0 0;font-size:12px;line-height:1.8;color:${C.muted};">
+    Not the right time? <a href="${reply(`Not right now${about}`, 'Hi Michael,\n\nNot right now, thanks.\n')}" style="color:${C.body};">Let me know</a>
+    and I won’t follow up. &middot; <a href="${reply(`Unsubscribe${about}`, 'Please remove me from AreaConnector emails.')}" style="color:${C.muted};">Unsubscribe</a><br>
+    Area Connector Technologies &middot; RC 9607864 &middot; Lagos, Nigeria
+  </p>
+</td></tr></table>
+</body></html>`,
+    text: `${String(text || '').trim()}\n\nBook a 15-min walkthrough: https://area-connector.com/contact#book-demo\n\nMichael Orizu\nFounder, AreaConnector\n${REPLY_TO}`,
+  };
+  if (preview) return message;
+  const { error } = await sendEmail(message);
+  if (error) throw Object.assign(new Error(error.message), { name: error.name, statusCode: error.statusCode });
+  return { sent: true };
+};
+
 // ── Trial ending: check-in + nudge to subscribe (same look as the pitch) ──
 const sendTrialEndingEmail = async ({ to, managerName, estateName, trialEndsAt, planName, monthlyPrice }) => {
   if (!process.env.RESEND_API_KEY || !to) return { skipped: true };
@@ -2137,6 +2205,7 @@ module.exports = {
   sendPasswordResetRequestEmail,
   generateInvoiceHtml,
   sendPitchEmail,
+  sendTemplatedEmail,
   sendTrialEndingEmail,
   sendCampaignEmail,
 };

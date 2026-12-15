@@ -260,7 +260,7 @@ router.post('/instruct', async (req, res) => {
 
 // Every email the team has written: waiting for approval, sent, failed or
 // turned down. One row per recipient.
-const EMAIL_JOBS = { 'tunde:outreach': 'Pitch', 'tunde:follow-up': 'Follow-up', 'ngozi:health': 'Customer check-in' };
+const EMAIL_JOBS = { 'tunde:outreach': 'Pitch', 'tunde:follow-up': 'Follow-up', 'tunde:send-emails': 'Agreed email', 'ngozi:health': 'Customer check-in', 'ngozi:send-emails': 'Customer email' };
 const keyOf = (job, e) => (job === 'health' ? e.estate : e.id);
 function emailRows(t) {
   const kind = EMAIL_JOBS[`${t.agent}:${t.job}`];
@@ -314,12 +314,15 @@ router.get('/emails/preview', async (req, res) => {
       const pr = (await Prospect.findById(e.id).lean()) || e;
       const { sendPitchEmail } = require('../services/emailService');
       msg = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city, preview: true });
-      for (const a of msg.attachments || []) {
-        const type = a.filename.endsWith('.gif') ? 'image/gif' : 'image/png';
-        msg.html = msg.html.split(`cid:${a.contentId}`).join(`data:${type};base64,${a.content.toString('base64')}`);
-      }
+    } else if (t.agent === 'tunde') {
+      // Follow-ups and agreed emails to prospects: the pitch template.
+      msg = await require('../services/emailService').sendTemplatedEmail({ to: e.email, name: e.name, company: e.company, subject: e.subject, text: e.text, preview: true });
     } else {
       msg = require('../services/team/agents').buildPersonal({ to: e.email, subject: e.subject, text: e.text });
+    }
+    for (const a of msg.attachments || []) {
+      const type = a.filename.endsWith('.gif') ? 'image/gif' : 'image/png';
+      msg.html = msg.html.split(`cid:${a.contentId}`).join(`data:${type};base64,${a.content.toString('base64')}`);
     }
     res.json({ to: msg.to, subject: msg.subject, replyTo: msg.reply_to || msg.replyTo || 'michael@area-connector.com', from: require('../services/emailService').FROM(), html: msg.html });
   } catch (err) { fail(res, err); }
