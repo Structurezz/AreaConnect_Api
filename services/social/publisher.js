@@ -123,9 +123,9 @@ function planSlot(slotIdx, now = new Date()) {
     case 'feature': return { format: 'feature', topic: feature(0), postAs: 'image' };
     case 'reel':    return { format: 'feature', topic: feature(1), postAs: 'video' };
     case 'steps': {
-      // A journey Reel on the real apps, rotating; the studio's steps Reel
-      // for the same journey when the demo site isn't set up.
-      const j = C.JOURNEYS[d % C.JOURNEYS.length];
+      // The daily ~2-minute journey Reel on the real apps (a day at the
+      // estate); the studio's steps Reel when the demo site isn't set up.
+      const j = C.journeyByKey('day');
       const demo = require('./journeys').cachedDemoStatus();
       if (demo.ready) return { format: 'journey', topic: j.key, postAs: 'video' };
       return { format: 'steps', topic: j.steps, postAs: 'video', note: `Journey Reel skipped: ${demo.reason || 'demo site not ready'}` };
@@ -326,7 +326,7 @@ async function composePost({ format, topic, now = new Date(), slotTime, idea, ar
     return finish({
       format, topic: cat, idea: words,
       caption: `${greet(s)}${words.body}\n\n🔐 AreaConnector: visitor passes, gate security and payments for estates, campuses, schools, hotels, workplaces and hospitals 👉 ${C.SITE}\n\n${tagLine('#SecurityTips #EstateManagement #SafetyFirst')}`,
-      spec: { kind: 'tip', theme: 'bold', accent: D.TIP_ACCENT[cat] || '#0ea5e9', tag: `${words.category} tip`, eyebrow: 'Tip of the day', head: twoLines(words.headline), points: words.points, phone: D.TIP_PHONE[cat] || ['guard', 'guard'], ...season },
+      spec: { kind: 'tip', theme: 'bold', accent: D.TIP_ACCENT[cat] || '#0ea5e9', tag: `${words.category} tip`, eyebrow: 'Tip of the day', head: twoLines(words.headline), points: words.points, phone: D.phoneFor(`${words.headline} ${(words.points || []).join(' ')}`, D.TIP_PHONE[cat] || ['guard', 'guard']), ...season },
     });
   }
   return finish({
@@ -335,6 +335,7 @@ async function composePost({ format, topic, now = new Date(), slotTime, idea, ar
     spec: {
       kind: 'fun', theme: 'light', accent: D.FUN_ACCENT[words.kind] || '#ec4899', tag: 'Your turn', cta: 'Comment below',
       fun: { funKind: words.kind, label: C.FUN_KINDS[words.kind]?.label, question: words.headline, options: words.options || [], nudge: words.sub || 'Tell us in the comments' },
+      phone: D.phoneFor(`${words.headline} ${words.body || ''}`), // peeks up under the question: the fix
       ...season,
     },
   });

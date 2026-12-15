@@ -299,6 +299,29 @@ const JOURNEYS = {
     },
   },
 };
+// A day in the life: the three journeys back to back as one ~2-minute
+// Reel (morning service charge, an afternoon guest, an SOS at night), each
+// opened by a time-of-day chapter card. This is the daily journey Reel.
+const DAY_NAME = 'Tolu'; // the demo resident (scripts/setupDemoSite.js)
+JOURNEYS.day = {
+  label: 'A day with AreaConnector (2 min)',
+  headline: `A day at the estate with ${DAY_NAME}`,
+  chapters: [
+    ['dues', { kicker: '8:00 AM · Morning', big: 'Service charge due?<br><em>Paid before breakfast</em>', sub: `A day with ${DAY_NAME} · real app, real taps`, line: `This is ${DAY_NAME}'s day, on the real AreaConnector app. Eight a.m. The service charge is due.` }],
+    ['visitor', { kicker: '2:00 PM · Afternoon', big: 'A guest at the gate<br>in <em>under a minute</em>', sub: 'No calls to the gate', line: `Two p.m. A friend is coming over. Here's how they get in.` }],
+    ['sos', { kicker: '11:00 PM · Night', big: 'Something\'s wrong?<br><em>Help is one press away</em>', sub: 'Security sees it instantly', line: `Eleven p.m. Something doesn't feel right. Here's what happens when ${DAY_NAME} presses SOS.` }],
+  ],
+};
+JOURNEYS.day.intro = JOURNEYS.day.chapters[0][1];
+JOURNEYS.day.steps = JOURNEYS.day.chapters.flatMap(([k]) => JOURNEYS[k].steps);
+JOURNEYS.day.run = async (ctx) => {
+  let offset = 0;
+  for (const [i, [k, card]] of JOURNEYS.day.chapters.entries()) {
+    const base = offset;
+    await JOURNEYS[k].run({ ...ctx, introCard: card, introVoice: ctx.chapterVoices[i], say: (n) => ctx.say(base + n) });
+    offset += JOURNEYS[k].steps.length;
+  }
+};
 const KEYS = Object.keys(JOURNEYS);
 
 // Record + compose one journey. Must run in the studio queue (one Chrome
@@ -314,10 +337,13 @@ async function recordJourney(browser, key, { workDir, seed } = {}) {
   await tidy(cfg.estateId, new Date(Date.now() - 6 * 36e5), { guardToken: tokens.guard }); // leftovers from a crashed run
 
   // Voice lines (cached on disk, so a journey's script is synthesised once).
-  const [introVoice, endVoice, ...stepVoices] = await audio.speakAll([J.intro.line, END_LINE, ...J.steps.map((s) => s.line)]);
+  const chapters = J.chapters ? J.chapters.map(([, card]) => card.line) : [];
+  const [introVoice, endVoice, ...rest] = await audio.speakAll([J.intro.line, END_LINE, ...chapters.slice(1), ...J.steps.map((s) => s.line)]);
+  const chapterVoices = [introVoice, ...rest.splice(0, Math.max(0, chapters.length - 1))];
+  const stepVoices = rest;
   const rec = await new R.Recording(join(workDir, 'shots')).init();
   const ctx = {
-    rec, browser, tokens, introCard: J.intro, introVoice,
+    rec, browser, tokens, introCard: J.intro, introVoice, chapterVoices,
     say: (i) => { const s = J.steps[i]; rec.say(i + 1, s.eyebrow, s.text, stepVoices[i]); },
   };
   const t0 = Date.now();

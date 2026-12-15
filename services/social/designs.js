@@ -60,6 +60,26 @@ const TIP_PHONE = {
   security: ['guard', 'guard'], safety: ['feature', 'safety'], management: ['feature', 'admin'],
   payments: ['feature', 'payments'], community: ['feature', 'community'],
 };
+// The screen that matches what a tip or fun post is about, read from its
+// words (a gate-queue tip shows the visitor pass, not the safety screen);
+// the category's phone when nothing matches.
+const PHONE_WORDS = [
+  [/\b(visitor|guest|gate ?pass|pass code|queue|dispatch|rider|deliver|delivery|direction|location pin|gps|address)/i, ['feature', 'visitors']],
+  [/\b(guard|gateman|shift|blacklist|check[- ]?in|security post|gatehouse)/i, ['guard', 'guard']],
+  [/\b(pay|paid|dues|service charge|levy|levies|fee|fees|invoice|receipt|naira|₦)/i, ['feature', 'payments']],
+  [/\b(sos|emergency|followed|unsafe|walking home|panic|fire|flood)/i, ['feature', 'safety']],
+  [/\b(notice|announce|whatsapp group|broadcast|meeting|read receipt)/i, ['feature', 'admin']],
+  [/\b(neighbou?r|community|event|party|owambe|lounge)/i, ['feature', 'community']],
+  [/\b(vote|poll)/i, ['extra', 'polls']],
+  [/\b(repair|leak|plumber|electrician|generator|light|nepa|water)/i, ['sector', 'hotel']],
+  [/\b(sell|buy|market|food|jollof)/i, ['feature', 'marketplace']],
+  [/\b(call|phone the gate|ring)/i, ['feature', 'calls']],
+];
+function phoneFor(text = '', fallback = ['feature', 'visitors']) {
+  for (const [re, phone] of PHONE_WORDS) if (re.test(text)) return phone;
+  return fallback;
+}
+
 const TIP_ACCENT = { security: '#0ea5e9', safety: '#ef4444', management: '#10b981', payments: '#10b981', community: '#ec4899' };
 const FUN_ACCENT = { question: '#ec4899', thisorthat: '#8b5cf6', relatable: '#f59e0b', fillblank: '#14b8a6' };
 
@@ -85,4 +105,4 @@ const PHONES = [
   ['extra', 'court-verdict', 'Estate court: verdict'], ['extra', 'lawyer', 'AI lawyer'],
 ].map(([kind, id, label]) => ({ value: `${kind}:${id}`, label }));
 
-module.exports = { FEATURE, STEPS, SECTOR, TIP_PHONE, TIP_ACCENT, FUN_ACCENT, SWATCHES, PHONES };
+module.exports = { FEATURE, STEPS, SECTOR, TIP_PHONE, phoneFor, TIP_ACCENT, FUN_ACCENT, SWATCHES, PHONES };

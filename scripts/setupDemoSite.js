@@ -71,7 +71,7 @@ async function main() {
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 15000 });
 
   const saved = (await AppConfig.findOne({ key: CONFIG_KEY }).lean())?.value || {};
-  const premium = await Plan.findOne({ slug: 'premium' }).lean() || await Plan.findOne({ slug: 'enterprise' }).lean();
+  const premium = await Plan.findOne({ slug: { $in: ['ultimate', 'premium'] } }).lean() || await Plan.findOne({ name: /premium/i }).lean();
   if (!premium) console.warn('! No premium plan found (run utils/seedPlans.js first) — the comp needs one');
 
   // ── Estate ────────────────────────────────────────────────────────
