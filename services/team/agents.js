@@ -166,9 +166,19 @@ const tunde = {
         const focus = input.types || input.keywords ? {} : { types: channel.types, roles: channel.roles, keywords: `${channel.keywords} ${area}` };
         // THE PLAN is Lagos: other states asked for (by a standup, Bayo or a
         // sub-agent) are ignored.
+        // Companies first, then the addresses their own sites publish
+        // (leadFinder.js); the old one-shot search only as a fallback.
+        if (!input.types && !input.keywords) {
+          const { findLeads } = require('./leadFinder');
+          const l = await findLeads({ channel, area, type: channel.types[0] }).catch((err) => { console.warn('[team] lead finder:', err.message); return null; });
+          if (l?.added) {
+            ctx.log('insight', `Found ${l.added} new ${channel.keywords.split(' ').slice(0, 3).join(' ')} leads in ${area}: ${l.ready} with the decision-maker's own email, ${l.added - l.ready} waiting for one. ${l.data.slice(0, 4).map((p) => `${p.name} (${p.company})`).join(', ')}`);
+            return { summary: `Found ${l.added} new leads in ${area} (${l.ready} ready to email, ${l.added - l.ready} need the person's own address)`, result: { ...l, data: undefined, area } };
+          }
+        }
         const r = await findProspects({ count: 15, ...focus, ...input, states: ['Lagos'], zones: [], statesPerRun: 1 });
         if (r.added) ctx.log('insight', `Found ${r.added} new decision-makers in ${r.searched.join(', ')}: ${r.data.slice(0, 4).map((p) => `${p.name} (${p.company})`).join(', ')}${r.added > 4 ? '…' : ''}`);
-        return { summary: r.added ? `Found ${r.added} new prospects in ${r.searched.join(', ')}` : `Searched ${r.searched.join(', ')}: nothing new this time`, result: { added: r.added, searched: r.searched } };
+        return { summary: r.added ? `Found ${r.added} new prospects in ${r.searched.join(', ')}` : `Searched ${channel.keywords} in ${area}: nothing new this time`, result: { added: r.added, searched: r.searched, area } };
       },
     },
     {
@@ -179,8 +189,17 @@ const tunde = {
         const todo = (await Prospect.find({ status: 'new', emailSentAt: null, directLookupAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(300).lean())
           .filter((p) => isGenericEmail(p.email) && realName(p.name)).slice(0, 8);
         if (!todo.length) return { summary: 'Every prospect waiting for a pitch has their own email address' };
-        if (!isAiConfigured()) return { summary: `${todo.length} prospects only have a shared inbox; skipped them (Gemini is off)` };
-        const found = await think(`${COMPANY}
+        // Cheapest and surest first: their own website's pages, then Hunter.
+        const LF = require('./leadFinder');
+        const quick = new Map();
+        for (const p of todo) {
+          const origin = p.website && /^https?:/i.test(p.website) ? new URL(p.website).origin : '';
+          const onSite = origin ? (await LF.siteEmails(origin)).filter((e) => !isGenericEmail(e) && LF.belongsTo(e, p.name)) : [];
+          const email = onSite[0] || await LF.hunterPerson(LF.domainOf(origin || `https://${p.email.split('@')[1]}`), p.name);
+          if (email && await canReceive(email) && !(await Prospect.exists({ email, _id: { $ne: p._id } }))) quick.set(String(p._id), { email, source: onSite[0] ? origin : 'Hunter (verified)' });
+        }
+        if (!isAiConfigured() && !quick.size) return { summary: `${todo.length} prospects only have a shared inbox; skipped them (Gemini is off)` };
+        const found = quick.size === todo.length ? [] : await think(`${COMPANY}
 
 You are Tunde, AreaConnector's sales lead. For each person below we only have a shared company inbox, which gets generic replies. Search the web (company website team/contact pages, LinkedIn, press releases, directories, news interviews) for THIS PERSON'S OWN publicly listed email address.
 Rules: only an address you actually saw published for that person; never guess a pattern like firstname@domain; never return a shared inbox (info@, contact@, hello@, sales@, admin@, enquiries@, office@, support@…). If you can't find it, return an empty email.
@@ -191,9 +210,16 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         const EMAIL_OK = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
         const upgraded = [];
         for (const [i, p] of todo.entries()) {
+          const q = quick.get(String(p._id));
+          const set = { directLookupAt: new Date() };
+          if (q) {
+            Object.assign(set, { email: q.email, notes: `${p.notes ? `${p.notes}\n` : ''}Own email found by Tunde (was ${p.email}): ${q.source}` });
+            upgraded.push(`${p.name} (${p.company})`);
+            await Prospect.updateOne({ _id: p._id }, { $set: set });
+            continue;
+          }
           const f = Array.isArray(found) ? found.find((x) => x.n === i + 1) : null;
           const email = String(f?.email || '').trim().toLowerCase();
-          const set = { directLookupAt: new Date() };
           // No guesses: the address must actually appear on the page cited, and
           // its domain must receive mail.
           if (EMAIL_OK.test(email) && !isGenericEmail(email) && f.source && await onPage(email, f.source) && await canReceive(email) && !(await Prospect.exists({ email, _id: { $ne: p._id } }))) {
