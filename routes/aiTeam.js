@@ -144,6 +144,7 @@ router.get('/tasks', async (req, res) => {
     const q = {};
     if (req.query.status) q.status = { $in: String(req.query.status).split(',') };
     if (req.query.agent) q.agent = req.query.agent;
+    if (req.query.source) q.source = { $in: String(req.query.source).split(',') };
     const rows = await AgentTask.find(q).sort({ updatedAt: -1 }).limit(Math.min(200, Number(req.query.limit) || 60)).lean();
     res.set('Cache-Control', 'no-store').json({ items: rows });
   } catch (err) { fail(res, err); }
@@ -190,6 +191,45 @@ router.post('/run', async (req, res) => {
   try {
     const { agent, job, input } = req.body || {};
     res.json({ task: await R.runNow(agent, job, input || {}) });
+  } catch (err) { fail(res, err); }
+});
+
+// Michael gives the team a task. It is always logged and starts now (no
+// daily caps: he asked for it). To one agent: the job that does it, or an
+// agreed task with his words as the brief. To the whole team: split into
+// each agent's part, or Bayo takes it and hands parts out.
+router.post('/assign', async (req, res) => {
+  try {
+    const text = String(req.body?.text || '').trim().slice(0, 1000);
+    const to = req.body?.to && byKey[req.body.to] ? req.body.to : 'team';
+    const due = String(req.body?.due || '').trim().slice(0, 60);
+    if (!text) return res.status(400).json({ message: 'Write the task' });
+    const brief = `${text}${due ? ` (Michael wants it by ${due})` : ''}`;
+    const short = (t) => (t.length > 140 ? `${t.slice(0, 137)}…` : t);
+    let moves = [];
+    if (isAiConfigured()) {
+      const { think, COMPANY } = require('../services/team/brain');
+      const { assignableList } = require('../services/team/agents');
+      const r = await think(`${COMPANY}
+
+Michael, the founder, has given ${to === 'team' ? 'the team' : byKey[to].name} this task: "${brief}"
+${to === 'team' ? 'Split it into 1–3 parts, each for the agent best placed to do it.' : `It is ${byKey[to].name}'s task: 1 part (2 only if it really needs a second step), agent "${to}".`}
+Use the job that actually does the work when one fits (prospects, outreach, social-post, write-article, health…); otherwise "agreed-task" with a brief in his words plus exactly what to hand back.
+${assignableList()}
+Return ONLY JSON: [{"agent": string, "job": string, "title": string (short, what Michael will see), "input": object}]`, { temperature: 0.3, timeoutMs: 40_000 }).catch(() => []);
+      const { findJob } = require('../services/team/agents');
+      moves = (Array.isArray(r) ? r : []).filter((m) => findJob(m?.agent, m?.job)?.assignable && (to === 'team' || m.agent === to)).slice(0, 3);
+    }
+    if (!moves.length) moves = [{ agent: to === 'team' ? 'bayo' : to, job: 'agreed-task', title: short(text), input: {} }];
+    const tasks = [];
+    for (const m of moves) {
+      const input = { ...(m.input && typeof m.input === 'object' ? m.input : {}), fromMichael: text, ...(due ? { due } : {}) };
+      if (m.job === 'agreed-task') input.brief = to === 'team' && moves.length === 1 ? `Michael gave the whole team this task: "${brief}". Do your part now and hand each teammate their part as an action.` : input.brief || brief;
+      tasks.push(await R.runNow(m.agent, m.job, input, short(String(m.title || text))));
+    }
+    await R.log('you', 'note', `Task for ${to === 'team' ? 'the team' : byKey[to].name}: ${text}`, { data: { to, by: who(req), tasks: tasks.map((t) => String(t._id)) } });
+    for (const t of tasks) await R.log(t.agent, 'note', `On it: ${t.title}`, { task: t._id });
+    res.json({ tasks });
   } catch (err) { fail(res, err); }
 });
 
