@@ -276,7 +276,15 @@ const JOURNEYS = {
       await rec.hold(0.9);
 
       ctx.say(1);
-      if (!await R.waitText(guard, /emergency alert|acknowledge/i, 20_000)) throw new Error('the guard app never showed the SOS');
+      // The alarm arrives over the socket; if it was missed, the guard app
+      // shows the open alert after a reload (or on its Alerts page).
+      if (!await R.waitText(guard, /emergency alert|acknowledge/i, 15_000)) {
+        await guard.reload({ waitUntil: 'networkidle2' }).catch(() => {});
+        if (!await R.waitText(guard, /emergency alert|acknowledge/i, 10_000)) {
+          await R.open(guard, `${GUARD}/alerts`, { wait: /acknowledge|respond|resolve/i }).catch(() => {});
+          if (!await R.waitText(guard, /emergency alert|acknowledge|i'm on it|on my way/i, 10_000)) throw new Error('the guard app never showed the SOS');
+        }
+      }
       await R.settle(guard, 400);
       await rec.switchTo(guard, GUARDS);
       rec.sfx('siren', 0.8);
@@ -325,6 +333,30 @@ JOURNEYS.day.run = async (ctx) => {
 };
 const KEYS = Object.keys(JOURNEYS);
 
+// One recording at a time on the demo site, across every server and laptop:
+// a run's clean-up deletes the passes and alerts made since it started, so
+// two at once wreck each other. The lock expires on its own after 15 min.
+const LOCK_KEY = 'social.journeyLock';
+async function takeLock(owner, waitMs = 20 * 6e4) {
+  const AppConfig = require('../../models/AppConfig');
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const now = Date.now();
+    await AppConfig.updateOne({ key: LOCK_KEY }, { $setOnInsert: { value: { owner: null, until: 0 } } }, { upsert: true }).catch(() => {});
+    const got = await AppConfig.findOneAndUpdate(
+      { key: LOCK_KEY, $or: [{ 'value.until': { $lt: now } }, { 'value.owner': owner }] },
+      { $set: { value: { owner, until: now + 15 * 6e4 } } }, { new: true },
+    );
+    if (got) return;
+    if (Date.now() > until) throw new Error('Another journey Reel is recording on the demo site; try again shortly');
+    await R.sleep(15_000);
+  }
+}
+async function dropLock(owner) {
+  const AppConfig = require('../../models/AppConfig');
+  await AppConfig.updateOne({ key: LOCK_KEY, 'value.owner': owner }, { $set: { value: { owner: null, until: 0 } } }).catch(() => {});
+}
+
 // Record + compose one journey. Must run in the studio queue (one Chrome
 // job at a time): use renderJourney below. Returns { video, poster, seconds, sound, steps }.
 async function recordJourney(browser, key, { workDir, seed } = {}) {
@@ -332,6 +364,16 @@ async function recordJourney(browser, key, { workDir, seed } = {}) {
   if (!J) throw new Error(`Unknown journey ${key}`);
   const status = await demoStatus();
   if (!status.ready) throw Object.assign(new Error(status.reason), { code: 'DEMO_NOT_READY' });
+  const owner = `${require('os').hostname()}:${process.pid}:${Date.now()}`;
+  await takeLock(owner);
+  try {
+    return await recordLocked(browser, J, key, { workDir, seed });
+  } finally {
+    await dropLock(owner);
+  }
+}
+
+async function recordLocked(browser, J, key, { workDir, seed }) {
   const cfg = await demoConfig();
   const tokens = { resident: await login(cfg.accounts.resident), guard: await login(cfg.accounts.guard) };
   const since = new Date(Date.now() - 1000);
