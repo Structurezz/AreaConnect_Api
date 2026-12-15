@@ -33,7 +33,50 @@ const BRIEF_TTL = 4 * 6e4;
 let briefCache = { at: 0, text: '' };
 async function briefing(now = new Date()) {
   if (!(Date.now() - briefCache.at < BRIEF_TTL && briefCache.text)) briefCache = { at: Date.now(), text: await buildBriefing(now) };
-  return `${briefCache.text}\n\n${await liveWork().catch(() => '')}`;
+  return `${briefCache.text}\n\n${await reality().catch(() => '')}\n\n${await liveWork().catch(() => '')}`;
+}
+
+// The receipts: what really went out, how the last meetings' promises
+// turned out, and what was already said (so nobody says it again). Meetings
+// kept replaying the same plan ("50 verified emails, 4 inactive estates")
+// because nothing told them it hadn't happened.
+const EMAIL_JOBS = ['outreach', 'follow-up', 'health', 'send-emails'];
+let realityCache = { at: 0, text: '' };
+async function reality() {
+  if (Date.now() - realityCache.at < 45_000) return realityCache.text;
+  const AppConfig = require('../../models/AppConfig');
+  const now = Date.now();
+  const [settings, calls, sends, waiting] = await Promise.all([
+    AppConfig.findOne({ key: 'team.settings' }).lean().then((d) => d?.value || {}),
+    TeamCall.find({ status: 'ended', createdAt: { $gte: new Date(now - 3 * 864e5) } }).sort({ createdAt: -1 }).limit(3).select('createdAt endedAt decisions transcript topic').lean(),
+    AgentTask.find({ job: { $in: EMAIL_JOBS }, finishedAt: { $gte: new Date(now - 3 * 864e5) } }).select('agent job status result finishedAt').lean(),
+    AgentTask.find({ job: { $in: EMAIL_JOBS }, status: 'needs_approval' }).select('agent job summary input.qa.heldBatch').lean(),
+  ]);
+  const sentSince = (t0, agent) => sends.filter((t) => new Date(t.finishedAt) >= t0 && (!agent || t.agent === agent)).reduce((n, t) => n + (t.result?.sent?.length || 0), 0);
+  const day = new Date(now - 864e5);
+  const byJob = {};
+  for (const t of sends.filter((x) => new Date(x.finishedAt) >= day)) byJob[`${byKey[t.agent]?.name}:${t.job}`] = (byJob[`${byKey[t.agent]?.name}:${t.job}`] || 0) + (t.result?.sent?.length || 0);
+  const ap = settings.autopilot || {};
+  const fmt = (d) => new Date(d).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const lines = [
+    'THE RECEIPTS (what really happened; this overrides anything anyone said before):',
+    `- Emails really sent in the last 24 h: ${sentSince(day)}${Object.keys(byJob).length ? ` (${Object.entries(byJob).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}.`,
+    `- Email autopilot: Tunde ${ap.tunde === false ? 'OFF (his emails wait for Michael\'s OK)' : 'ON'}, Ngozi ${ap.ngozi === false ? 'OFF (her emails wait for Michael\'s OK)' : 'ON'}. Waiting for Michael: ${waiting.length ? waiting.map((t) => `${byKey[t.agent]?.name} ${t.job}${t.input?.qa?.heldBatch ? ' (held by Funmi)' : ''}`).join(', ') : 'nothing'}.`,
+  ];
+  const last = calls[0];
+  if (last) {
+    const t0 = new Date(last.endedAt || last.createdAt);
+    lines.push(`- Last meeting ${fmt(last.createdAt)}${last.topic ? ` about "${last.topic}"` : ''}. Since then ${sentSince(t0)} emails went out. Its decisions and what came of them:`);
+    for (const d of (last.decisions || []).slice(0, 4)) {
+      const owner = byKey[d.owner]?.name || 'the team';
+      const emails = /email|dispatch|send|outreach|pitch|reactivat|re-engag/i.test(d.summary) ? `${sentSince(t0, d.owner || undefined)} emails sent by ${owner} since` : '';
+      lines.push(`  · ${owner}: ${d.summary}${d.metric ? ` (target: ${d.metric})` : ''} → ${emails || 'check the live numbers'}`);
+    }
+  }
+  const said = [...calls].reverse().flatMap((c) => (c.transcript || []).filter((l) => l.agent !== 'you')).slice(-14);
+  if (said.length) lines.push(`\nALREADY SAID IN RECENT MEETINGS (never repeat these lines, plans or numbers as if new; if they didn't happen, say so plainly, say why from the receipts, and change the approach):\n${said.map((l) => `- ${byKey[l.agent]?.name}: ${String(l.text).slice(0, 170)}`).join('\n')}`);
+  realityCache = { at: Date.now(), text: lines.join('\n') };
+  return realityCache.text;
 }
 // What is really running and queued this minute (never cached): the call
 // may only say someone is "on it" when it shows here.
@@ -87,7 +130,9 @@ function clock(d = new Date()) {
   const part = h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening';
   return `It is ${t} in Lagos, so it's ${part}: any greeting must fit (never "good morning" in the ${part === 'morning' ? 'afternoon' : part}).`;
 }
-const VOICE_RULES = 'It is a live voice call, so every line is spoken: short (1–3 sentences, under 55 words), first person, natural, warm Lagos professional, specific, no lists or markdown. Real numbers only; if someone doesn\'t know, they say so and how they\'ll find out. Never invent customers, results or numbers. Never say anyone is doing something "right now" unless it is listed under HAPPENING RIGHT NOW; if it isn\'t, either add it as an action so it really starts, or say plainly it isn\'t running and why (e.g. no prospects left to email).';
+const VOICE_RULES = `It is a live voice call, so every line is spoken: short (1–3 sentences, under 55 words), first person, natural, warm Lagos professional, specific, no lists or markdown. Real numbers only; if someone doesn't know, they say so and how they'll find out. Never invent customers, results or numbers. Never say anyone is doing something "right now" unless it is listed under HAPPENING RIGHT NOW; if it isn't, either add it as an action so it really starts, or say plainly it isn't running and why (e.g. no prospects left to email).
+Talking sends nothing. Emails only go out through the email jobs (Tunde: outreach, follow-up, send-emails; Ngozi: health, send-emails), after Funmi's automatic check, and Michael automatically gets a copy of every batch (nobody needs to promise to copy him, and nobody spells his address). To get emails out, add a send-emails action with a precise brief and say "I've queued it"; never "sent", "dispatching" or "firing off" unless THE RECEIPTS show it went.
+Be a different meeting from the last one: start from THE RECEIPTS. If a promise didn't deliver, the owner owns it in one line (the number, the real reason) and proposes a changed approach; never re-announce the same plan. Every line adds something new: a fresh number, a named prospect or estate, a specific angle, a risk, or a decision. No war-footing slogans, no "nobody is resting", no filler.`;
 const voice = () => `${clock()} This is a meeting Michael called, not the daily standup: no round of updates unless he asks. ${VOICE_RULES}`;
 const ACTIONS = () => `When someone commits to doing something concrete, add it as an action using only these jobs (else leave actions empty):\n${assignableList()}`;
 const say = (lines) => lines.map((l) => `${l.agent === 'you' ? 'Michael' : byKey[l.agent]?.name || l.agent}: ${l.text}`).join('\n');
@@ -421,7 +466,7 @@ ${say(call.transcript.slice(-40))}
 Tasks agreed and logged: ${started.map((p) => `${byKey[p.agent].name}: ${p.title}`).join(' | ') || 'none'}
 
 ${byKey[lead].name} wraps up in one or two spoken lines (what was decided, who does what), thanks Michael.
-Also list what the team must REMEMBER from this call for every future day: Michael's decisions, preferences, corrections and rules, and lessons learned (0–5 items, each one self-contained sentence, e.g. "Michael wants WhatsApp follow-ups for facility managers who open the pitch twice"). Only lasting things, not today's tasks.
+Also list what the team must REMEMBER from this call for every future day: Michael's decisions, preferences, corrections and rules, and lessons learned (0–5 items, each one self-contained sentence, e.g. "Michael wants WhatsApp follow-ups for facility managers who open the pitch twice"). Only lasting things, not today's tasks, not slogans or mood ("war footing", "nobody rests"), not email addresses, and nothing the team already knows.
 Return ONLY JSON: {"headline": string (one-line summary of the call), "lines": [{"agent": "${lead}", "text": string}], "remember": [{"text": string, "agent": string|null}]}`, { temperature: 0.5, timeoutMs: 30_000, thinking: 1024 }).catch(() => null);
     if (r?.remember?.length) await remember(r.remember.map((x) => ({ text: x.text, agent: byKey[x.agent] ? x.agent : null })), 'call').catch(() => {});
   }

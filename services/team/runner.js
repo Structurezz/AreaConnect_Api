@@ -22,7 +22,8 @@ const M = require('./metrics');
 const TZ = 'Africa/Lagos';
 const SETTINGS_KEY = 'team.settings';
 // ignoreEmails: our own addresses, so the team never emails us as a customer.
-const DEFAULTS = { autopilot: { tunde: true, ngozi: true, ada: true }, paused: {}, reportTo: [], ignoreEmails: ['orizu1996@gmail.com', 'michael@greenerbooks.co.uk', 'michael@area-connector.com'] };
+// copyTo: Michael gets a copy of every batch of emails the team sends.
+const DEFAULTS = { autopilot: { tunde: true, ngozi: true, ada: true }, paused: {}, reportTo: [], copyTo: ['orizu1996@gmail.com'], ignoreEmails: ['orizu1996@gmail.com', 'michael@greenerbooks.co.uk', 'michael@area-connector.com'] };
 
 const isEnabled = () => process.env.TEAM_ENABLED !== 'off' && process.env.NODE_ENV !== 'test';
 
@@ -53,6 +54,7 @@ async function saveSettings(patch) {
   if (patch.paused) next.paused = { ...next.paused, ...patch.paused };
   next.qaGate = true;
   if (Array.isArray(patch.ignoreEmails)) next.ignoreEmails = patch.ignoreEmails.map((e) => String(e).trim().toLowerCase()).filter((e) => e.includes('@')).slice(0, 50);
+  if (Array.isArray(patch.copyTo)) next.copyTo = patch.copyTo.map((e) => String(e).trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 5);
   if (Array.isArray(patch.reportTo)) next.reportTo = patch.reportTo.map((e) => String(e).trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).slice(0, 5);
   await AppConfig.updateOne({ key: SETTINGS_KEY }, { $set: { value: next } }, { upsert: true });
   settings = next;
@@ -178,16 +180,35 @@ async function sendThroughFunmi(task, job, ctx, summary) {
   task.status = 'approved'; task.decidedBy = 'autopilot (checked by Funmi)';
   await task.save();
   const done = await job.approve(ctx, task);
+  copyMichael(task, done).catch((err) => console.warn('[team] copy to Michael failed:', err.message));
   Object.assign(task, { status: 'done', summary: `${summary} → ${done.summary} (checked by Funmi)`, result: { ...done.result, qa: task.input.qa }, finishedAt: new Date() });
   await log(task.agent, 'done', task.summary, { task: task._id });
   return true;
+}
+
+// Michael's copy of a batch that just went out: who got what, word for
+// word (the pitch is the standard template, so just who it went to).
+async function copyMichael(task, done) {
+  const to = (settings.copyTo || []).filter(Boolean);
+  const sent = new Set((done?.result?.sent || []).map(String));
+  if (!to.length || !sent.size || !process.env.RESEND_API_KEY) return;
+  const { sendEmail, FROM } = require('../emailService');
+  const esc = (x) => String(x || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const list = [...(task.input?.emails || []), ...(task.input?.prospects || [])].filter((e) => sent.has(String(e.id ?? e.estate)));
+  const agent = byKey[task.agent];
+  const rows = list.map((e) => `<div style="margin:0 0 12px;padding:12px 14px;border:1px solid #e2e8f0;border-left:4px solid ${agent?.color || '#059669'};border-radius:10px">
+    <div style="font-size:13px;color:#475569">To <b>${esc(e.name || e.site)}</b>${e.company || e.site ? ` · ${esc(e.company || e.site)}` : ''} &lt;${esc(e.email)}&gt;</div>
+    ${e.subject ? `<div style="font-size:14px;font-weight:700;margin-top:4px">${esc(e.subject)}</div><div style="font-size:13px;line-height:1.55;color:#334155;white-space:pre-wrap;margin-top:6px">${esc(e.text)}</div>` : '<div style="font-size:13px;color:#334155;margin-top:4px">The standard AreaConnector pitch</div>'}</div>`).join('');
+  await sendEmail({ from: FROM(), to, subject: `📤 ${agent?.name || task.agent} sent ${sent.size} email${sent.size === 1 ? '' : 's'}: ${task.title}`.slice(0, 180),
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;max-width:640px;margin:0 auto;color:#0f172a"><div style="font-size:12px;font-weight:700;letter-spacing:.08em;color:#059669">AREACONNECTOR AI TEAM · YOUR COPY</div>
+    <h1 style="font-size:19px;margin:6px 0 12px">${esc(agent?.name)} just sent ${sent.size} email${sent.size === 1 ? '' : 's'} (checked by Funmi)</h1>${rows}</div>` });
 }
 
 // A batch left waiting from before an agent went on autopilot (or while it
 // was off) no longer sits there: once they're on autopilot it goes through
 // Funmi and out. Batches Funmi herself held stay for Michael. Only recent
 // ones: an old check-in would read oddly now.
-const RELEASE_AGE = { outreach: 7, 'follow-up': 7, health: 2 };
+const RELEASE_AGE = { outreach: 7, 'follow-up': 7, health: 2, 'send-emails': 2 };
 async function releaseWaiting() {
   for (const a of AGENTS.filter((x) => settings.autopilot?.[x.key] && !settings.paused?.[x.key] && !busy.has(x.key))) {
     const task = await AgentTask.findOneAndUpdate(
@@ -269,6 +290,7 @@ async function decide(id, yes, who) {
   busy.add(task.agent);
   try {
     const done = await job.approve(ctxFor(task.agent, task), task);
+    copyMichael(task, done).catch((err) => console.warn('[team] copy to Michael failed:', err.message));
     Object.assign(task, { status: 'done', summary: `${task.summary} → ${done.summary}`, result: done.result, finishedAt: new Date() });
     await task.save();
     await log(task.agent, 'done', `${done.summary} (approved by you)`, { task: task._id });

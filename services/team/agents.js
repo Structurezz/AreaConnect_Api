@@ -469,6 +469,9 @@ const bayo = {
         const calls = await TeamCall.find({ createdAt: { $gte: new Date(+ctx.now - 7 * DAY) }, 'decisions.0': { $exists: true } }).select('_id').lean();
         if (!calls.length) return { summary: 'No open promises from meetings this week' };
         const done = await AgentTask.find({ source: { $ne: 'schedule' }, finishedAt: { $gte: new Date(+ctx.now - DAY) } }).sort({ finishedAt: -1 }).limit(20).select('agent title status summary').lean();
+        // What he said at his last chases: if nothing moved since, he escalates
+        // or changes tack instead of saying it again.
+        const before = await AgentTask.find({ agent: 'bayo', job: 'chase', status: 'done', finishedAt: { $gte: new Date(+ctx.now - DAY) } }).sort({ finishedAt: -1 }).limit(3).select('summary finishedAt').lean();
         const r = await think(`${COMPANY}
 
 You are Bayo, growth lead. ${bayo.expertise}
@@ -478,7 +481,10 @@ ${M.brief(await ctx.metrics())}
 
 Agreed work finished in the last 24 h: ${done.map((t) => `${byKey[t.agent]?.name}: ${t.title} → ${t.status === 'done' ? t.summary : t.status}`).join(' | ') || 'none'}
 
-For each promise, judge honestly: on track, stalled, or impossible as stated (e.g. no prospects left to email). For stalled ones, give the owner their next concrete task from these jobs only, never a repeat of what's already open or finished. If a promise can't work as stated, say what has to change. 0–3 tasks; none if everything is moving.
+What you told Michael at your last chases (never say the same thing again; if nothing moved since, say exactly what's blocking it, from the receipts, and change the plan or ask Michael for the one thing only he can do):
+${before.map((t) => `- ${new Date(t.finishedAt).toISOString().slice(11, 16)} UTC: ${t.summary}`).join('\n') || '- nothing yet'}
+
+For each promise, judge honestly from its RECEIPT and the work above: on track, stalled, or impossible as stated (e.g. no prospects left to email). Emails only go out through the send-emails, outreach, follow-up and health jobs: a promise to send emails with no such task is stalled, so give the owner a send-emails task with a precise brief. For stalled ones, give the owner their next concrete task from these jobs only, never a repeat of what's already open or finished. If a promise can't work as stated, say what has to change. 0–3 tasks; none if everything is moving.
 ${assignableList()}
 
 Return ONLY JSON: {"say": string (one honest line to Michael on where the promises stand), "actions": [{"agent": string, "job": string, "title": string, "input": object}]}`, { temperature: 0.4, smart: true, timeoutMs: 90_000 }).catch(() => null);
@@ -630,6 +636,123 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
   ],
 };
 
+// ════════════════════════════════════════════════════════════════════
+// Emails agreed in a meeting or a task really go out. Talking never sent
+// anything: this job is how "Tunde, email them" or "Ngozi, write to the
+// inactive estates" happens. The agent picks recipients from our own records
+// only (never an address it made up), writes each email for that person,
+// Funmi checks the batch and it sends on autopilot (or waits for Michael with
+// autopilot off). The runner copies Michael on every batch that goes out.
+// ════════════════════════════════════════════════════════════════════
+const SEND_CAP = { tunde: 25, ngozi: 15 };
+const RECENT_DAYS = 3; // nobody gets two emails from us within 3 days
+
+async function emailCandidates(agent, ctx) {
+  const recent = new Date(+ctx.now - RECENT_DAYS * DAY);
+  if (agent === 'tunde') {
+    const rows = await Prospect.find({ status: { $in: ['new', 'contacted'] }, type: { $ne: 'government' }, email: { $exists: true, $ne: '' }, ...reachableQuery,
+      $and: [{ $or: [{ emailSentAt: null }, { emailSentAt: { $lte: recent } }] }, { $or: [{ followedUpAt: null }, { followedUpAt: { $lte: recent } }] }] })
+      .sort({ createdAt: -1 }).limit(300).select('name title company city state type status email emailSentAt followedUpAt').lean();
+    const isLagos = (p) => /lagos/i.test(p.state || '') || LAGOS_RE.test(p.city || '');
+    const ok = rows.filter((p) => realName(p.name) && !isGenericEmail(p.email));
+    return [...ok.filter(isLagos), ...ok.filter((p) => !isLagos(p))].slice(0, 60).map((p) => ({
+      kind: 'prospect', id: String(p._id), name: p.name, company: p.company, email: p.email,
+      about: `${p.name}${p.title ? `, ${p.title}` : ''} at ${p.company} (${p.type || 'prospect'}, ${p.city || p.state || 'Nigeria'}); ${p.emailSentAt ? `pitched ${new Date(p.emailSentAt).toDateString()}${p.followedUpAt ? `, followed up ${new Date(p.followedUpAt).toDateString()}` : ', no follow-up yet'}, no reply` : 'never emailed'}`,
+    }));
+  }
+  // Ngozi: our own customers (every real site with a manager's email).
+  const Visitor = require('../../models/Visitor');
+  const Subscription = require('../../models/Subscription');
+  const ignore = new Set([...(ctx.settings.ignoreEmails || []), ...(await require('../../models/User').find({ role: 'super_admin' }).select('email').lean()).map((u) => u.email)].map((e) => String(e).toLowerCase()));
+  const estates = (await Estate.find({ isDemo: { $ne: true } }).select('name createdAt isActive managerId').populate('managerId', 'name email').lean())
+    .filter((e) => e.managerId?.email && !ignore.has(e.managerId.email.toLowerCase()));
+  const ids = estates.map((e) => e._id);
+  const [subs, passes] = await Promise.all([
+    Subscription.find({ estateId: { $in: ids } }).select('estateId status trialEndsAt').lean(),
+    Visitor.aggregate([{ $match: { estateId: { $in: ids }, createdAt: { $gte: new Date(+ctx.now - 30 * DAY) } } }, { $group: { _id: '$estateId', n: { $sum: 1 }, last: { $max: '$createdAt' } } }]),
+  ]);
+  const sub = new Map(subs.map((s) => [String(s.estateId), s]));
+  const use = new Map(passes.map((p) => [String(p._id), p]));
+  return estates.slice(0, 60).map((e) => {
+    const s = sub.get(String(e._id)), u = use.get(String(e._id));
+    return {
+      kind: 'estate', id: String(e._id), name: e.managerId.name || '', site: e.name, email: e.managerId.email,
+      about: `${e.name}, manager ${e.managerId.name || 'unknown'}; ${s?.status || 'no subscription'}${s?.trialEndsAt ? ` (trial ends ${new Date(s.trialEndsAt).toDateString()})` : ''}; joined ${Math.round((ctx.now - new Date(e.createdAt)) / DAY)} days ago; ${u ? `${u.n} visitor passes in 30 days, last ${new Date(u.last).toDateString()}` : 'no visitor passes in 30 days'}${e.isActive === false ? '; site switched off' : ''}`,
+    };
+  });
+}
+
+// What this agent already emailed in the last few days (any email job).
+async function recentlyEmailed(agent, since) {
+  const rows = await AgentTask.find({ agent, job: { $in: ['send-emails', 'health', 'follow-up'] }, finishedAt: { $gte: since } }).select('result.sent').lean();
+  return new Set(rows.flatMap((t) => (t.result?.sent || []).map(String)));
+}
+
+function sendEmailsJob(agentKey) {
+  const me = () => byKey[agentKey];
+  return {
+    key: 'send-emails', assignable: true,
+    title: agentKey === 'tunde' ? 'Write and send emails to prospects (agreed with Michael or the team)' : 'Write and send emails to our customers (agreed with Michael or the team)',
+    inputs: `{"brief": "who to email and what the email must say/offer", "to": ["optional: names, companies${agentKey === 'ngozi' ? ', estates' : ''} or emails to target"]}`,
+    async run(ctx, input) {
+      const brief = String(input.brief || input.title || '').trim();
+      if (!brief) return { summary: 'Nothing to send: the task had no brief' };
+      if (!isAiConfigured()) throw new Error('Gemini is off, so I can\'t write the emails yet');
+      const sent24 = (await AgentTask.find({ agent: agentKey, job: 'send-emails', finishedAt: { $gte: new Date(+ctx.now - DAY) } }).select('result.sent').lean()).reduce((n, t) => n + (t.result?.sent?.length || 0), 0);
+      const room = Math.max(0, SEND_CAP[agentKey] - sent24);
+      if (!room) return { summary: `Already sent ${sent24} emails like this in 24 h (cap ${SEND_CAP[agentKey]}); the rest go tomorrow` };
+      const done = await recentlyEmailed(agentKey, new Date(+ctx.now - RECENT_DAYS * DAY));
+      const cands = (await emailCandidates(agentKey, ctx)).filter((c) => !done.has(c.id));
+      if (!cands.length) {
+        return { summary: agentKey === 'tunde' ? `No one to email: every prospect with a personal address was emailed in the last ${RECENT_DAYS} days (or only has a shared inbox). The lead search has to find more first` : `No customer to email: every site manager heard from us in the last ${RECENT_DAYS} days` };
+      }
+      const want = (Array.isArray(input.to) ? input.to : input.to ? [input.to] : []).map(String).filter(Boolean);
+      const r = await think(`${COMPANY}
+
+You are ${me().name}, ${me().role} at AreaConnector. ${me().expertise}
+
+The job: "${brief}"
+${want.length ? `Target these if they're in the list: ${want.join(', ')}\n` : ''}
+Who you can email (our real records; you may ONLY pick from this list, by number):
+${cands.map((c, i) => `${i + 1}. ${c.about}`).join('\n')}
+
+Pick who this job is really for (at most ${room}; the people it fits best; skip anyone it doesn't suit) and write each one their own email, signed later as Michael Orizu, founder (no sign-off yourself).
+Each email: 60–130 words, warm Nigerian business English, opens with something specific to THEM (their site, their company, where they are, what they have or haven't done yet), one clear reason AreaConnector helps them, any offer the job mentions (only offers it states), and one easy next step (a 15-minute demo at ${SITE}/contact, the free trial at ${SITE}, or simply reply). One email per address (if one manager runs several of the sites, one email covering them all). Every email different; no template feel, no placeholders, no invented facts, numbers or customers.
+
+Return ONLY JSON: {"emails": [{"n": number, "subject": string, "text": string}], "note": string (one line: who you picked and why, or why nobody fits)}`, { temperature: 0.7, smart: true, timeoutMs: 120_000 }).catch(() => null);
+      const seen = new Set();
+      const emails = (Array.isArray(r?.emails) ? r.emails : []).map((e) => ({ c: cands[Number(e?.n) - 1], e }))
+        .filter(({ c, e }) => c && e.subject && e.text && !seen.has(c.email.toLowerCase()) && seen.add(c.email.toLowerCase()))
+        .slice(0, room)
+        .map(({ c, e }) => ({ id: c.id, kind: c.kind, name: c.name, company: c.company, site: c.site, email: c.email, subject: String(e.subject).slice(0, 120), text: unsign(e.text) }));
+      if (!emails.length) return { summary: `Wrote nothing: ${String(r?.note || 'nobody on our records fits this brief').slice(0, 200)}` };
+      return { summary: `Wrote ${emails.length} email${emails.length === 1 ? '' : 's'}: ${brief.slice(0, 120)}`, approval: { emails, note: String(r?.note || '').slice(0, 300) } };
+    },
+    async approve(ctx, task) {
+      const out = { sent: [], failed: [], skipped: [] };
+      for (const e of task.input.emails || []) {
+        try {
+          if (e.kind === 'prospect') {
+            const pr = await Prospect.findById(e.id);
+            if (!pr || ['bounced', 'undeliverable', 'no_domain', 'sample'].includes(pr.emailStatus) || ['converted', 'declined'].includes(pr.status)) { out.skipped.push({ id: e.id, why: 'no longer someone to email' }); continue; }
+            await sendPersonal({ to: pr.email, subject: e.subject, text: e.text });
+            if (!pr.emailSentAt) Object.assign(pr, { emailSentAt: new Date(), status: 'contacted' });
+            else pr.followedUpAt = new Date();
+            await pr.save();
+          } else {
+            await sendPersonal({ to: e.email, subject: e.subject, text: e.text });
+          }
+          out.sent.push(e.id);
+        } catch (err) { out.failed.push({ id: e.id, error: err.message }); console.warn(`[team] ${agentKey} email to`, e.email, err.message); }
+        await new Promise((res) => setTimeout(res, 1200));
+      }
+      return { summary: `Sent ${out.sent.length} email${out.sent.length === 1 ? '' : 's'}${out.failed.length ? ` (${out.failed.length} failed)` : ''}`, result: { ...out, sentAt: new Date() } };
+    },
+  };
+}
+tunde.jobs.push(sendEmailsJob('tunde'));
+ngozi.jobs.push(sendEmailsJob('ngozi'));
+
 const { funmi } = require('./qa');
 const { chidi } = require('./marketing');
 const AGENTS = [bayo, chidi, ada, tunde, kemi, ngozi, funmi];
@@ -689,6 +812,7 @@ ${await teamWork(a.key)}
 You don't work alone: think about who on the team makes this land faster (Tunde emails and finds prospects, Ada posts, Kemi writes articles, Ngozi works existing customers, Funmi checks quality, Bayo sets priorities) and hand them their part as an action, with a clear brief that uses what you found.
 Do it now, as far as you can, from the real data: look things up with the tools, analyse, plan or draft. Real numbers only; never invent customers or results.
 Be honest about what this job can do: your tools only READ data. You cannot send, post, delete, purge, pause, unfreeze, change settings or edit the database here, so never say you did. Write "I found / I drafted / I recommend", never "I purged / I sent / I cleared".
+Emails are never sent by drafting them here: if the work is emails that must go out, put a "send-emails" action for Tunde (prospects) or Ngozi (our customers) with a brief that says who and what (offer, angle, the facts you found); that job writes them to real people on our records, Funmi checks them and they go out.
 Anything that has to actually happen next (emails sent, prospects found, a post, an article, a customer check) goes in "actions", using only these jobs, so it really runs straight after this:
 ${assignableList()}
 
@@ -716,7 +840,7 @@ function assignableList() {
 
 // Turn AI-proposed moves into tasks, keeping only real agents and jobs, and
 // never queueing a job that's already waiting to run.
-const HANDOFF_CAP = { 'agreed-task': 4, 'social-post': 2, 'trend-post': 1, 'write-article': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
+const HANDOFF_CAP = { 'agreed-task': 4, 'send-emails': 4, 'social-post': 2, 'trend-post': 1, 'write-article': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
 async function handoffs(ctx, moves, from) {
   const made = [];
   for (const mv of (Array.isArray(moves) ? moves : []).slice(0, 6)) {

@@ -48,7 +48,7 @@ const TOOLS = [
     description: 'What the team emailed in the last N days: pitches, follow-ups and customer check-ins, how many sent, failed, held by Funmi (with reasons) or turned down, by agent.',
     parameters: { type: 'object', properties: { days: S('number', 'default 7') } },
     async run(a) {
-      const tasks = await AgentTask.find({ job: { $in: ['outreach', 'follow-up', 'health'] }, createdAt: { $gte: since(a.days) } }).select('agent job status result input.qa summary createdAt').lean();
+      const tasks = await AgentTask.find({ job: { $in: ['outreach', 'follow-up', 'health', 'send-emails'] }, createdAt: { $gte: since(a.days) } }).select('agent job status result input.qa summary createdAt').lean();
       const out = {};
       for (const t of tasks) {
         const k = `${t.agent}:${t.job}`;

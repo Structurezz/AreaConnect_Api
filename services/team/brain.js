@@ -128,6 +128,9 @@ async function getMemory() {
   memCache = { at: Date.now(), rows: (await AppConfig.findOne({ key: MEMORY_KEY }).lean())?.value || [] };
   return memCache.rows;
 }
+// Michael's address gets misheard ("orizv"): memory always holds the real one.
+const MICHAEL_EMAIL = 'orizu1996@gmail.com';
+const fixFacts = (t) => String(t).replace(/\bori[a-z]{1,2}1996@gmail\.com/gi, MICHAEL_EMAIL);
 // A new rule replaces an older one that says nearly the same (newest wins),
 // so the memory never fills with copies or keeps a rule Michael overturned.
 // Chit-chat ("Michael: how far") isn't a rule and isn't kept.
@@ -138,7 +141,7 @@ async function remember(items, by) {
   const fresh = (Array.isArray(items) ? items : [items])
     .map((x) => (typeof x === 'string' ? { text: x } : x))
     .filter((x) => x?.text && String(x.text).replace(/^Michael:\s*/i, '').split(/\s+/).length >= 5)
-    .map((x) => ({ text: String(x.text).slice(0, 300), agent: x.agent || null, by, at: new Date() }));
+    .map((x) => ({ text: fixFacts(String(x.text)).slice(0, 300), agent: x.agent || null, by, at: new Date() }));
   if (!fresh.length) return rows;
   for (const f of fresh) {
     rows = rows.filter((r) => similarity(r.text, f.text) < 0.5);
@@ -166,9 +169,10 @@ Rewrite it as a clean rulebook of at most 20 rules:
 - where two rules conflict, the NEWER one wins and the older is dropped (e.g. a later order to post again overrides an earlier pause);
 - drop chit-chat, questions and one-off requests that are already done;
 - never turn "send Michael a copy" into "wait for Michael's approval": sales and customer emails go out on autopilot once Funmi passes them;
+- drop slogans and mood ("war footing", "24/7 focus", "nobody rests") unless they set a concrete rule; drop rules about problems that have since been fixed (e.g. a pause because of an error that is resolved);
 - each rule is one self-contained sentence, tagged with the agent it applies to (or null for everyone).
 Return ONLY JSON: {"rules": [{"text": string, "agent": "bayo"|"chidi"|"ada"|"tunde"|"kemi"|"ngozi"|"funmi"|null}]}`, { temperature: 0.1, smart: true, memory: false }).catch(() => null);
-  const rules = (r?.rules || []).filter((x) => x?.text).slice(0, 20).map((x) => ({ text: String(x.text).slice(0, 300), agent: x.agent || null, by: 'consolidated', at: new Date() }));
+  const rules = (r?.rules || []).filter((x) => x?.text).slice(0, 20).map((x) => ({ text: fixFacts(String(x.text)).slice(0, 300), agent: x.agent || null, by: 'consolidated', at: new Date() }));
   if (rules.length < 3 || dryRun) return rules.length < 3 ? rows : rules;
   await AppConfig.updateOne({ key: MEMORY_KEY }, { $set: { value: rules } }, { upsert: true });
   memCache = { at: Date.now(), rows: rules };
@@ -197,22 +201,26 @@ async function promises() {
   const TeamCall = require('../../models/TeamCall');
   const AgentTask = require('../../models/AgentTask');
   const AppConfig = require('../../models/AppConfig');
-  const [calls, open, exps] = await Promise.all([
+  const [calls, open, exps, sends] = await Promise.all([
     TeamCall.find({ createdAt: { $gte: new Date(Date.now() - 7 * 864e5) }, 'decisions.0': { $exists: true } }).sort({ createdAt: -1 }).limit(6).select('decisions').lean(),
     AgentTask.find({ source: { $ne: 'schedule' }, status: { $in: ['queued', 'running', 'needs_approval'] } }).sort({ createdAt: 1 }).limit(15).select('agent title status').lean(),
     AppConfig.findOne({ key: 'team.experiments' }).lean().then((d) => (d?.value || []).filter((x) => x.status === 'running')),
+    AgentTask.find({ job: { $in: ['outreach', 'follow-up', 'health', 'send-emails'] }, finishedAt: { $gte: new Date(Date.now() - 7 * 864e5) } }).select('agent result.sent finishedAt').lean(),
   ]);
+  // Each promise carries its receipt, so nobody re-announces one that never happened.
+  const sentSince = (at, agent) => sends.filter((t) => new Date(t.finishedAt) >= new Date(at) && (!agent || t.agent === agent)).reduce((n, t) => n + (t.result?.sent?.length || 0), 0);
+  const receipt = (d) => (/email|dispatch|send|outreach|pitch|reactivat|re-engag/i.test(d.summary) && d.at ? ` · RECEIPT: ${sentSince(d.at, d.owner || undefined)} emails actually sent since it was promised` : '');
   const { similarity } = require('./similar');
   const decisions = [];
   for (const d of calls.flatMap((c) => c.decisions || [])) {
     if (decisions.length < 8 && !decisions.some((x) => similarity(x.summary, d.summary) >= 0.5)) decisions.push(d);
   }
   const lines = [
-    ...decisions.map((d) => `- [${d.owner || 'team'}] ${d.summary}${d.metric ? ` · must move: ${d.metric}` : ''}${d.deadline ? ` · by ${d.deadline}` : ''}`),
+    ...decisions.map((d) => `- [${d.owner || 'team'}] ${d.summary}${d.metric ? ` · must move: ${d.metric}` : ''}${d.deadline ? ` · by ${d.deadline}` : ''}${receipt(d)}`),
     ...exps.map((x) => `- [${x.owner}${x.helpers?.length ? ` with ${x.helpers.join(', ')}` : ''}] experiment: ${x.title}${x.metric ? ` · must move: ${x.metric}` : ''}`),
     ...open.map((t) => `- [${t.agent}] ${t.status === 'needs_approval' ? 'waiting for Michael' : t.status}: ${t.title}`),
   ];
-  promiseCache = { at: Date.now(), text: lines.length ? `WHAT THE TEAM HAS PROMISED MICHAEL AND NOT YET DELIVERED (you own the ones tagged with your name: keep working them until the number moves, and say honestly where each one stands):\n${lines.join('\n')}\n\n` : '' };
+  promiseCache = { at: Date.now(), text: lines.length ? `WHAT THE TEAM HAS PROMISED MICHAEL AND NOT YET DELIVERED (you own the ones tagged with your name: keep working them until the number moves, and say honestly where each one stands; a promise with a RECEIPT of 0 failed as done so far: change the approach, don't repeat it):\n${lines.join('\n')}\n\n` : '' };
   return promiseCache.text;
 }
 
@@ -230,6 +238,8 @@ Only these product facts are true; never claim anything beyond them:
 ${PRODUCT_FACTS}
 
 Never invent numbers, customers, testimonials or results. Use the real figures you're given.
+
+Michael's personal email is ${MICHAEL_EMAIL} (o-r-i-z-u). The system copies him on every batch of emails the team sends, automatically.
 
 MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.`;
 

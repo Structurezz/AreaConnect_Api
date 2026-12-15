@@ -32,6 +32,8 @@ async function reviewEmails(task, settings = {}) {
   const seen = new Set();
   const why = new Map();
   const flag = (e, reason) => { const k = itemKey(task.job, e); if (!why.has(k)) why.set(k, reason); };
+  // Customers' own sites often use an office inbox: that's who we write to.
+  const toCustomers = task.job === 'health' || (task.job === 'send-emails' && task.agent === 'ngozi');
 
   // Anyone emailed by the team in the last 30 days (other than this job's own record keeping).
   const addrs = list.map((e) => String(e.email || '').toLowerCase()).filter(Boolean);
@@ -53,7 +55,7 @@ async function reviewEmails(task, settings = {}) {
     else if (seen.has(addr)) flag(e, 'Same person twice in this batch');
     else if (recent.has(addr)) flag(e, 'Already emailed recently');
     else if (/\.gov(\.ng)?$/i.test(addr)) flag(e, 'Government address: not part of the plan');
-    else if (task.job !== 'health' && isGenericEmail(addr)) flag(e, `${addr.split('@')[0]}@ is a shared inbox: it would only get a generic reply`);
+    else if (!toCustomers && isGenericEmail(addr)) flag(e, `${addr.split('@')[0]}@ is a shared inbox: it would only get a generic reply`);
     else if (!(await canReceive(addr))) flag(e, `${addr.split('@')[1]} doesn't receive email: it would bounce`);
     if (task.job === 'outreach' && !realName(e.name)) flag(e, `“${e.name || 'no name'}” isn't a real person's name`);
     if (task.job === 'outreach' && !String(e.company || '').trim()) flag(e, 'No company: the pitch would read oddly');
