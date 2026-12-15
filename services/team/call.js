@@ -89,6 +89,15 @@ const say = (lines) => lines.map((l) => `${l.agent === 'you' ? 'Michael' : byKey
 
 // members: which agents Michael called (default: everyone). topic: what
 // he called the meeting about; without one, the chair asks him.
+// Quick prompts under the call: what Michael would most likely tap next,
+// written from where the conversation is now (not fixed questions).
+const PROMPTS_RULE = `"prompts": what Michael would most likely want next, from where THIS conversation is now. "debate": 2 sharp questions (≤70 chars) worth the team arguing out next; "ask": 2 short follow-ups (≤60 chars) he'd ask, e.g. "Who owns that, and by when?" or "Show me the numbers on X". Specific to what was just said, written as Michael, never generic.`;
+function setPrompts(call, r) {
+  const pick = (a, n) => (Array.isArray(a) ? a : []).map((x) => String(x || '').trim()).filter((x) => x.length > 3).slice(0, 2).map((x) => x.slice(0, n));
+  const debate = pick(r?.prompts?.debate, 90), ask = pick(r?.prompts?.ask, 80);
+  if (debate.length || ask.length) call.prompts = { debate, ask };
+}
+
 async function start(who, members = keys, topic = '') {
   const crew = keys.filter((k) => members.includes(k));
   if (!crew.length) throw Object.assign(new Error('Pick at least one agent to call'), { status: 400 });
@@ -116,7 +125,8 @@ Only add an action when someone clearly commits to it on the call.
 
 ${!solo && about ? `Also set the agenda for this meeting, built around Michael's topic: 2–4 sharp questions, each with the agent who must answer it.` : ''}
 
-Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${!solo && about ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 1024 }).catch(() => null);
+${PROMPTS_RULE}
+Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${!solo && about ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}, "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 1024 }).catch(() => null);
   }
   let lines = cleanLines(r?.lines, crew);
   if (!lines.length) {
@@ -127,7 +137,9 @@ Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "k
   const chair = solo ? null : lead;
   const agenda = (Array.isArray(r?.agenda) ? r.agenda : []).filter((x) => x?.title).slice(0, 4).map((x) => ({ title: String(x.title).slice(0, 200), owner: crew.includes(x.owner) ? x.owner : chair }));
   if (chair && about && !agenda.length) agenda.push({ title: about.slice(0, 200), owner: chair });
-  const call = await TeamCall.create({ startedBy: who, topic: about, members: crew, chair, agenda, transcript: lines, ai: Boolean(r) });
+  const call = new TeamCall({ startedBy: who, topic: about, members: crew, chair, agenda, transcript: lines, ai: Boolean(r) });
+  setPrompts(call, r);
+  await call.save();
   return call;
 }
 
@@ -168,7 +180,8 @@ Set "itemDone": true when item ${at + 1} has been settled. Set "meetingDone": tr
 
 ${ACTIONS()}
 
-Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"|null}], "itemDone": boolean, "meetingDone": boolean, "decision": {"summary": string, "why": string, "owner": string, "metric": string, "deadline": string} | null, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${needAgenda ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 1536 }).catch(() => null);
+${PROMPTS_RULE}
+Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"|null}], "itemDone": boolean, "meetingDone": boolean, "decision": {"summary": string, "why": string, "owner": string, "metric": string, "deadline": string} | null, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${needAgenda ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}, "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 1536 }).catch(() => null);
   }
   const lines = cleanLines(r?.lines, crew);
   if (!lines.length) return { call, lines: [], done: false, error: 'The meeting stalled for a moment' };
@@ -182,6 +195,7 @@ Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "k
   if (d?.summary) call.decisions.push({ topic: call.agenda[at]?.title || 'Meeting', summary: String(d.summary).slice(0, 400), why: String(d.why || '').slice(0, 400), owner: byKey[d.owner] ? d.owner : '', metric: String(d.metric || '').slice(0, 200), deadline: String(d.deadline || '').slice(0, 80) });
   // The chair puts people to work: agreed tasks are logged and start now.
   const started = await logAgreed(call, cleanActions(r?.actions, chair), team);
+  setPrompts(call, r);
   await call.save();
   const done = Boolean(r?.meetingDone) || (!needAgenda && at < 0);
   return { call, lines, done, started: started.length };
@@ -222,13 +236,15 @@ No fake consensus and no fence-sitting: the winner must be the move most likely 
 
 ${ACTIONS()}
 
-Return ONLY JSON: {"lines": [{"agent": "${debaters.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"}], "decision": {"summary": string, "why": string, "owner": string (agent key), "metric": string, "deadline": string}, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 2048 }).catch(() => null);
+${PROMPTS_RULE}
+Return ONLY JSON: {"lines": [{"agent": "${debaters.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"}], "decision": {"summary": string, "why": string, "owner": string (agent key), "metric": string, "deadline": string}, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}], "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 2048 }).catch(() => null);
   }
   let lines = cleanLines(r?.lines, debaters);
   if (!lines.length) lines = [{ agent: debaters[0], text: isAiConfigured() ? 'We couldn\'t get the debate going just now, Michael. Ask again and we\'ll go at it.' : 'Gemini is off, so we can\'t debate right now.', at: new Date() }];
   call.transcript.push(...lines);
   const proposals = await logAgreed(call, cleanActions(r?.actions), team);
   const d = r?.decision;
+  setPrompts(call, r);
   if (d?.summary) call.decisions.push({ topic: q, summary: String(d.summary).slice(0, 400), why: String(d.why || '').slice(0, 400), owner: byKey[d.owner] ? d.owner : '', metric: String(d.metric || '').slice(0, 200), deadline: String(d.deadline || '').slice(0, 80) });
   await call.save();
   return { call, lines, decision: d?.summary ? call.decisions[call.decisions.length - 1] : null, proposals };
@@ -254,7 +270,8 @@ ${ACTIONS()}
 
 When agents disagree, they say so and argue it briefly with data; the best idea wins, not the politest.
 
-Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]}`;
+${PROMPTS_RULE}
+Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}], "prompts": {"debate": [string, string], "ask": [string, string]}}`;
 };
 
 async function reply(id, text, to = 'team', team) {
@@ -283,6 +300,7 @@ async function reply(id, text, to = 'team', team) {
   if (checked.length) lines[0].checked = checked.slice(0, 6);
   call.transcript.push(...lines);
   const proposals = await logAgreed(call, cleanActions(r?.actions), team);
+  setPrompts(call, r);
   await call.save();
   await AgentActivity.create({ agent: 'you', kind: 'note', text: mine.text.slice(0, 600), data: { to: addressed, call: String(call._id) } }).catch(() => {});
   return { call, lines, proposals };
