@@ -408,6 +408,7 @@ async function writeFromPlan(ctx, idea) {
 // Bayo: growth analyst (chairs the standup)
 // ════════════════════════════════════════════════════════════════════
 const PULSE_KEY = 'team.bayo.lastPulse';
+const EXPERIMENTS_KEY = 'team.experiments';
 const bayo = {
   key: 'bayo', name: 'Bayo', role: 'Growth lead', color: '#0ea5e9',
   expertise: `You are the brain behind AreaConnector's growth and you're accountable for it: Michael has told you plainly that if he doesn't see the numbers move, you're out and he'll replace you. So you act like it: you coordinate the team every day (who does what next, in what order, and why), chase anything stalled, stop busywork, and report honestly, never dressing up a bad week. When a teammate tells you they've finished something, you decide the next move straight away. How you work: you're a growth lead who thinks in funnels and bottlenecks. Visitors → demo/sign-up → activated (residents invited, guards on the app, first passes) → paying. Every day you find the narrowest step and point the team at it, with numbers. You compare this week with last week, separate signal from noise (small numbers swing a lot), and kill activities that don't move the goal of 25 paying Lagos estates. You prefer a few sharp, owned bets over many vague tasks, give each bet a measurable outcome and check it the next day. You push back on vanity metrics and say plainly when the plan isn't working.`,
@@ -429,6 +430,95 @@ const bayo = {
         notes.forEach(([k, t]) => ctx.log(k, t));
         await setCfg(PULSE_KEY, { estatesTotal: m.signups.estatesTotal, demosUpcoming: m.demos.upcoming, referrers: m.site.referrers.map((r) => r.key), at: ctx.now });
         return { summary: `Goal ${m.goal.payingLagos}/${m.goal.target} paying Lagos estates (${m.goal.daysLeft} days left) · ${m.site.views24} visits in 24 h · ${m.site.visitors7} visitors this week (${m.site.visitorsChange >= 0 ? '+' : ''}${m.site.visitorsChange}%) · ${m.signups.estates7} sign-ups · ${m.demos.upcoming} demos ahead`, result: { metrics: m } };
+      },
+    },
+    {
+      // Decisions from meetings don't die when the call ends: every two hours
+      // Bayo checks each open promise against the real work and numbers, and
+      // whoever owns a stalled one gets their next concrete task.
+      key: 'chase', title: 'Chase what the team promised Michael', every: 120,
+      async run(ctx) {
+        if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        const TeamCall = require('../../models/TeamCall');
+        const calls = await TeamCall.find({ createdAt: { $gte: new Date(+ctx.now - 7 * DAY) }, 'decisions.0': { $exists: true } }).select('_id').lean();
+        if (!calls.length) return { summary: 'No open promises from meetings this week' };
+        const done = await AgentTask.find({ source: { $ne: 'schedule' }, finishedAt: { $gte: new Date(+ctx.now - DAY) } }).sort({ finishedAt: -1 }).limit(20).select('agent title status summary').lean();
+        const r = await think(`${COMPANY}
+
+You are Bayo, growth lead. ${bayo.expertise}
+
+Every promise to Michael is listed above under WHAT THE TEAM HAS PROMISED MICHAEL. Live numbers:
+${M.brief(await ctx.metrics())}
+
+Agreed work finished in the last 24 h: ${done.map((t) => `${byKey[t.agent]?.name}: ${t.title} → ${t.status === 'done' ? t.summary : t.status}`).join(' | ') || 'none'}
+
+For each promise, judge honestly: on track, stalled, or impossible as stated (e.g. no prospects left to email). For stalled ones, give the owner their next concrete task from these jobs only, never a repeat of what's already open or finished. If a promise can't work as stated, say what has to change. 0–3 tasks; none if everything is moving.
+${assignableList()}
+
+Return ONLY JSON: {"say": string (one honest line to Michael on where the promises stand), "actions": [{"agent": string, "job": string, "title": string, "input": object}]}`, { temperature: 0.4, smart: true, timeoutMs: 90_000 }).catch(() => null);
+        const moves = (Array.isArray(r?.actions) ? r.actions : []).slice(0, 3).map((m) => ({ ...m, input: { ...(m?.input && typeof m.input === 'object' ? m.input : {}), depth: 1, ...(m?.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
+        const made = await handoffs(ctx, moves, 'bayo');
+        if (r?.say) ctx.log('insight', String(r.say).slice(0, 500));
+        return { summary: `${r?.say ? String(r.say).slice(0, 200) : 'Checked the open promises'}${made.length ? ` → started ${made.length}: ${made.map((x) => x.title).join('; ')}` : ''}`.slice(0, 500), result: { moves: made } };
+      },
+    },
+    {
+      // The team's idea lab: every morning each agent pitches one idea we've
+      // never tried, Funmi tears into them, Bayo picks 1–2 cheap experiments
+      // that could book demos this week and hands out the work. Yesterday's
+      // experiments are judged on their numbers: kept or killed.
+      key: 'idea-lab', title: 'Idea lab: new experiments to win Lagos estates', at: ['08:30'],
+      async run(ctx) {
+        if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        const past = await getCfg(EXPERIMENTS_KEY, []);
+        const running = past.filter((x) => x.status === 'running');
+        const r = await investigate(`${COMPANY}
+
+The AreaConnector team is holding its morning idea lab, chaired by Bayo. The objective: 25 paying Lagos estates by 13 March 2027. What we've been doing isn't enough, so today we need ideas we have NOT tried, built from each person's craft, that could book demos THIS WEEK.
+
+The team:
+${AGENTS.map((x) => `- "${x.key}" ${x.name}, ${x.role}: ${x.mission}`).join('\n')}
+
+Live numbers:
+${M.brief(await ctx.metrics())}
+
+What the team did in the last 24 h:
+${await teamWork('')}
+
+Experiments already tried (never pitch these again or anything close):
+${past.slice(-20).map((x) => `- ${x.title} [${x.status}${x.verdict ? `: ${x.verdict}` : ''}]`).join('\n') || '- none yet'}
+
+Running now, judge each against the real numbers (look them up): keep going, or kill and say what we learned.
+${running.map((x, i) => `${i + 1}. ${x.title} (owner ${x.owner}, must move: ${x.metric}, started ${String(x.at).slice(0, 10)})`).join('\n') || '(none)'}
+
+How it runs:
+1. Each of Bayo, Tunde, Ada, Kemi and Ngozi pitches ONE bold, specific, cheap idea from their own expertise (not generic advice like "post more" or "do SEO"), ideally pairing with a teammate (e.g. Kemi writes the case study Tunde sends, Ada turns Ngozi's customer story into a Reel).
+2. Funmi stress-tests every idea: what would make it fail, is it honest, does it break a rule.
+3. Bayo picks the 1–2 best as experiments: owner, the teammates helping, the number it must move, and how we'll know in 3 days.
+4. The work starts now, only from these jobs:
+${assignableList()}
+Look up the facts you rely on first.
+
+Return ONLY JSON: {"ideas": [{"agent": string, "idea": string, "funmi": string}], "verdicts": [{"n": number, "keep": boolean, "learned": string}], "experiments": [{"title": string, "owner": string, "helpers": [string], "metric": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}] (0-4), "say": string (one line to Michael)}`, { temperature: 0.9, timeoutMs: 150_000 }).catch(() => null);
+        const a = r?.answer;
+        if (!a) return { summary: 'The idea lab stalled; it runs again tomorrow' };
+        for (const v of Array.isArray(a.verdicts) ? a.verdicts : []) {
+          const x = running[Number(v?.n) - 1];
+          if (x && v.keep === false) Object.assign(x, { status: 'killed', verdict: String(v.learned || '').slice(0, 200) });
+          else if (x && v?.learned) x.verdict = String(v.learned).slice(0, 200);
+        }
+        const exps = (Array.isArray(a.experiments) ? a.experiments : []).filter((x) => x?.title && byKey[x.owner]).slice(0, 2)
+          .filter((x) => !closest(x.title, past.map((p) => p.title), 0.55))
+          .map((x) => ({ title: String(x.title).slice(0, 200), owner: x.owner, helpers: (x.helpers || []).filter((k) => byKey[k]), metric: String(x.metric || '').slice(0, 150), status: 'running', at: ctx.now }));
+        // An experiment runs about a week, then it's judged as done.
+        for (const x of past) if (x.status === 'running' && +ctx.now - new Date(x.at) > 7 * DAY) x.status = 'finished';
+        await setCfg(EXPERIMENTS_KEY, [...past, ...exps].slice(-40));
+        const moves = (Array.isArray(a.actions) ? a.actions : []).slice(0, 4).map((m) => ({ ...m, input: { ...(m?.input && typeof m.input === 'object' ? m.input : {}), depth: 1, ...(m?.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
+        const made = await handoffs(ctx, moves, 'bayo');
+        for (const i of (Array.isArray(a.ideas) ? a.ideas : []).filter((x) => byKey[x?.agent]).slice(0, 6)) {
+          await ctx.log('insight', `Idea lab · ${byKey[i.agent].name}: ${String(i.idea).slice(0, 300)}${i.funmi ? ` · Funmi: ${String(i.funmi).slice(0, 200)}` : ''}`);
+        }
+        return { summary: `${exps.length ? `New experiment${exps.length === 1 ? '' : 's'}: ${exps.map((x) => `${x.title} (${byKey[x.owner].name})`).join('; ')}` : 'No new experiment worth running today'}${made.length ? ` → ${made.length} task${made.length === 1 ? '' : 's'} started` : ''}`.slice(0, 500), result: { ideas: a.ideas, experiments: exps, moves: made, say: a.say } };
       },
     },
     {
@@ -541,6 +631,13 @@ const SUB_JOBS = {
   ngozi: { health: () => ({}) },
   bayo: { pulse: () => ({}) },
 };
+// What everyone else finished recently, so agents build on each other.
+async function teamWork(except) {
+  const rows = await AgentTask.find({ agent: { $ne: except }, status: 'done', finishedAt: { $gte: new Date(Date.now() - DAY) }, $or: [{ source: { $ne: 'schedule' } }, { job: { $in: ['prospects', 'outreach', 'follow-up', 'daily-article', 'growth-plan', 'qa-audit'] } }] })
+    .sort({ finishedAt: -1 }).limit(12).select('agent title summary').lean();
+  return rows.map((t) => `- ${byKey[t.agent]?.name}: ${t.title} → ${String(t.summary || '').slice(0, 160)}`).join('\n') || '- nothing yet';
+}
+
 // Anything agreed with Michael that no other job covers (research, a plan,
 // a draft, a check) still gets done and reported, by the agent it was
 // agreed with.
@@ -558,12 +655,25 @@ You are ${a.name}, ${a.role} at AreaConnector. ${a.mission}
 ${a.expertise || ''}
 
 Michael (the founder) agreed this with you: "${brief}"
-Do it now, as far as you can, from the real data: look things up with the tools, analyse, plan or draft. Real numbers only; never invent customers or results. This job can't send emails or post anything: if that's needed next, say which teammate's job should do it.
 
-Return ONLY JSON: {"summary": string (one line for Michael: what you did and the key finding), "report": string (the finished work in plain text, under 400 words), "next": [string] (0-3 follow-ups)}`, { temperature: 0.5, smart: true, rounds: 3, timeoutMs: 90_000 });
+What your teammates finished in the last 24 h (build on it, don't redo it):
+${await teamWork(a.key)}
+
+You don't work alone: think about who on the team makes this land faster (Tunde emails and finds prospects, Ada posts, Kemi writes articles, Ngozi works existing customers, Funmi checks quality, Bayo sets priorities) and hand them their part as an action, with a clear brief that uses what you found.
+Do it now, as far as you can, from the real data: look things up with the tools, analyse, plan or draft. Real numbers only; never invent customers or results.
+Be honest about what this job can do: your tools only READ data. You cannot send, post, delete, purge, pause, unfreeze, change settings or edit the database here, so never say you did. Write "I found / I drafted / I recommend", never "I purged / I sent / I cleared".
+Anything that has to actually happen next (emails sent, prospects found, a post, an article, a customer check) goes in "actions", using only these jobs, so it really runs straight after this:
+${assignableList()}
+
+Return ONLY JSON: {"summary": string (one line for Michael: what you found or drafted, and what you've set going), "report": string (the finished work in plain text, under 400 words), "actions": [{"agent": string, "job": string, "title": string, "input": object}] (0-2)}`, { temperature: 0.5, smart: true, rounds: 3, timeoutMs: 90_000 });
       const r = inv?.answer;
       if (!r?.summary) throw new Error('I couldn\'t finish this one; I\'ll pick it up again if you ask');
-      return { summary: String(r.summary).slice(0, 300), result: { brief, report: String(r.report || ''), next: Array.isArray(r.next) ? r.next.slice(0, 3) : [] } };
+      // The work it leads to starts now (follow-ons of follow-ons stop at depth 2).
+      const depth = Number(input.depth) || 0;
+      const moves = depth >= 2 ? [] : (Array.isArray(r.actions) ? r.actions : []).slice(0, 2)
+        .map((m) => ({ ...m, input: { ...(m?.input && typeof m.input === 'object' ? m.input : {}), depth: depth + 1, ...(m?.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
+      const made = moves.length ? await handoffs(ctx, moves, a.key) : [];
+      return { summary: `${String(r.summary).slice(0, 300)}${made.length ? ` → started: ${made.map((x) => `${x.agent} ${x.job}`).join(', ')}` : ''}`, result: { brief, report: String(r.report || ''), started: made } };
     },
   });
 }

@@ -414,6 +414,12 @@ router.post('/calls/:id/debate', async (req, res) => {
 router.post('/calls/:id/proposals/:pid', async (req, res) => {
   try { res.json({ call: await Call.decide(req.params.id, req.params.pid, Boolean(req.body?.start), teamCtx()) }); } catch (err) { fail(res, err); }
 });
+router.post('/calls/:id/members', async (req, res) => {
+  try {
+    const out = await Call.addMembers(req.params.id, req.body?.add, teamCtx());
+    res.json({ lines: out.lines, call: out.call });
+  } catch (err) { fail(res, err); }
+});
 router.post('/calls/:id/end', async (req, res) => {
   try { res.json({ call: await Call.end(req.params.id, teamCtx(), { quiet: Boolean(req.body?.quiet) }) }); } catch (err) { fail(res, err); }
 });

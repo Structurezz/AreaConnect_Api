@@ -381,6 +381,10 @@ async function tick(now = new Date()) {
     await claimSubs(now);
     await claimQueued(now);
     await releaseWaiting().catch((err) => console.error('[team] release failed:', err.message));
+    if (now.getUTCMinutes() % 10 === 0) {
+      await recoverStale().catch((err) => console.error('[team] recover failed:', err.message));
+      await closeIdleCalls().catch((err) => console.error('[team] closing idle calls failed:', err.message));
+    }
     await require('./meetings').maybeHold(now, { log, metrics, handoff, settings, emit }).catch((err) => console.error('[team] meeting failed:', err.message));
   } finally {
     ticking = false;
@@ -388,8 +392,13 @@ async function tick(now = new Date()) {
 }
 
 async function recoverStale() {
-  // Tasks left "running" by a restart.
-  const n = await AgentTask.updateMany({ status: 'running', startedAt: { $lt: new Date(Date.now() - 30 * 6e4) } }, { $set: { status: 'failed', error: 'Interrupted by a server restart', finishedAt: new Date() } });
+  // Tasks left "running" by a restart (every deploy is one). Work someone
+  // asked for goes back in the queue once, so a deploy never makes the team
+  // forget it; scheduled runs just wait for their next window.
+  const cutoff = new Date(Date.now() - 30 * 6e4);
+  const r = await AgentTask.updateMany({ status: 'running', startedAt: { $lt: cutoff }, source: { $ne: 'schedule' }, 'input.restarted': { $ne: true } }, { $set: { status: 'queued', dueAt: new Date(), 'input.restarted': true }, $unset: { startedAt: 1 } });
+  if (r.modifiedCount) console.log(`[team] ${r.modifiedCount} interrupted task(s) queued again`);
+  const n = await AgentTask.updateMany({ status: 'running', startedAt: { $lt: cutoff } }, { $set: { status: 'failed', error: 'Interrupted by a server restart', finishedAt: new Date() } });
   if (n.modifiedCount) console.log(`[team] ${n.modifiedCount} interrupted task(s) marked failed`);
   // A batch cut off mid-send by a restart: close it with what really went
   // out. Anyone not emailed is still "new" and the next run picks them up.
@@ -399,6 +408,15 @@ async function recoverStale() {
       : ids.length && t.job === 'follow-up' ? await require('../../models/Prospect').countDocuments({ _id: { $in: ids }, followedUpAt: { $gte: t.createdAt } }) : 0;
     Object.assign(t, { status: 'done', summary: `${t.summary || t.title} → sent ${sent} of ${ids.length} before a server restart; the rest go in the next run`, finishedAt: new Date() });
     await t.save();
+  }
+}
+
+// A call Michael left stays open for him to rejoin; after 3 quiet hours it
+// is wrapped up, so what he said is remembered and its tasks report back.
+async function closeIdleCalls() {
+  const TeamCall = require('../../models/TeamCall');
+  for (const c of await TeamCall.find({ status: 'live', updatedAt: { $lt: new Date(Date.now() - 3 * 36e5) } }).select('_id').lean()) {
+    await require('./call').end(c._id, { log, handoff, emit, settings }, { quiet: true });
   }
 }
 

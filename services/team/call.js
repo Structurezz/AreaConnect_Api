@@ -32,9 +32,14 @@ const cleanActions = (acts, by) => (Array.isArray(acts) ? acts : [])
 const BRIEF_TTL = 4 * 6e4;
 let briefCache = { at: 0, text: '' };
 async function briefing(now = new Date()) {
-  if (Date.now() - briefCache.at < BRIEF_TTL && briefCache.text) return briefCache.text;
-  briefCache = { at: Date.now(), text: await buildBriefing(now) };
-  return briefCache.text;
+  if (!(Date.now() - briefCache.at < BRIEF_TTL && briefCache.text)) briefCache = { at: Date.now(), text: await buildBriefing(now) };
+  return `${briefCache.text}\n\n${await liveWork().catch(() => '')}`;
+}
+// What is really running and queued this minute (never cached): the call
+// may only say someone is "on it" when it shows here.
+async function liveWork() {
+  const rows = await AgentTask.find({ status: { $in: ['running', 'queued', 'approved'] } }).sort({ createdAt: 1 }).limit(20).select('agent title status source').lean();
+  return `HAPPENING RIGHT NOW (the only work really in progress): ${rows.map((t) => `${byKey[t.agent]?.name || t.agent}: ${t.title} (${t.status})`).join(' | ') || 'nothing: every agent is idle until something is started'}`;
 }
 // The facts the call asks about most, looked up ahead so most answers need
 // no tool round trip.
@@ -82,7 +87,7 @@ function clock(d = new Date()) {
   const part = h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening';
   return `It is ${t} in Lagos, so it's ${part}: any greeting must fit (never "good morning" in the ${part === 'morning' ? 'afternoon' : part}).`;
 }
-const VOICE_RULES = 'It is a live voice call, so every line is spoken: short (1–3 sentences, under 55 words), first person, natural, warm Lagos professional, specific, no lists or markdown. Real numbers only; if someone doesn\'t know, they say so and how they\'ll find out. Never invent customers, results or numbers.';
+const VOICE_RULES = 'It is a live voice call, so every line is spoken: short (1–3 sentences, under 55 words), first person, natural, warm Lagos professional, specific, no lists or markdown. Real numbers only; if someone doesn\'t know, they say so and how they\'ll find out. Never invent customers, results or numbers. Never say anyone is doing something "right now" unless it is listed under HAPPENING RIGHT NOW; if it isn\'t, either add it as an action so it really starts, or say plainly it isn\'t running and why (e.g. no prospects left to email).';
 const voice = () => `${clock()} This is a meeting Michael called, not the daily standup: no round of updates unless he asks. ${VOICE_RULES}`;
 const ACTIONS = () => `When someone commits to doing something concrete, add it as an action using only these jobs (else leave actions empty):\n${assignableList()}`;
 const say = (lines) => lines.map((l) => `${l.agent === 'you' ? 'Michael' : byKey[l.agent]?.name || l.agent}: ${l.text}`).join('\n');
@@ -358,6 +363,45 @@ async function decide(id, pid, go, team) {
   return call;
 }
 
+// Michael brings more agents into a live meeting. They say hello and give
+// their take on where the meeting is now; a one-to-one becomes a meeting.
+async function addMembers(id, add, team) {
+  const call = await TeamCall.findById(id);
+  if (!call) throw Object.assign(new Error('Call not found'), { status: 404 });
+  if (call.status !== 'live') throw Object.assign(new Error('This call has ended'), { status: 409 });
+  const crew = membersOf(call);
+  const fresh = keys.filter((k) => (Array.isArray(add) ? add : []).includes(k) && !crew.includes(k));
+  if (!fresh.length) throw Object.assign(new Error('They are already on the call'), { status: 400 });
+  const members = keys.filter((k) => crew.includes(k) || fresh.includes(k));
+  call.members = members;
+  if (!call.chair && members.length > 1) call.chair = members.includes('bayo') ? 'bayo' : crew[0];
+  call.transcript.push({ agent: 'you', to: 'team', text: `Bringing in ${names(fresh)}.`, at: new Date() });
+  let r = null;
+  if (isAiConfigured()) {
+    const now = (call.agenda || []).find((x) => !x.done);
+    r = await think(`${COMPANY}
+
+Michael has just brought ${names(fresh)} into a live meeting with ${names(crew)}${call.topic ? ` about "${call.topic}"` : ''}. ${voice()}
+
+${await briefing()}
+
+${now ? `The meeting is on: ${now.title}\n` : ''}The meeting so far:
+${say(call.transcript.slice(-20))}
+
+Each newcomer says a quick hello and adds what their own area brings to what's being discussed right now, with a real number (1–2 lines each). Only ${names(fresh)} speak.
+
+${PROMPTS_RULE}
+Return ONLY JSON: {"lines": [{"agent": "${fresh.join('"|"')}", "text": string}], "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.7, timeoutMs: 40_000, thinking: 512 }).catch(() => null);
+  }
+  let lines = cleanLines(r?.lines, fresh);
+  if (!lines.length) lines = fresh.map((k) => ({ agent: k, text: `${byKey[k].name} here, Michael. I'm caught up and ready.`, at: new Date() }));
+  call.transcript.push(...lines);
+  setPrompts(call, r);
+  await call.save();
+  await team.log(fresh[0], 'note', `Joined your meeting: ${call.topic || 'call with Michael'}`).catch(() => {});
+  return { call, lines };
+}
+
 async function end(id, team, { quiet = false } = {}) {
   const call = await TeamCall.findById(id);
   if (!call) throw Object.assign(new Error('Call not found'), { status: 404 });
@@ -437,4 +481,4 @@ async function emailTasksDone(call, tasks, lead, team) {
   await sendEmail({ from: FROM(), to, subject: `✅ All tasks from your meeting are done${call.topic ? `: ${call.topic}` : ''}`.slice(0, 180), html });
 }
 
-module.exports = { start, next, reply, debate, decide, end, reportIfDone, replyPrompt, briefing };
+module.exports = { start, next, reply, debate, decide, addMembers, end, reportIfDone, replyPrompt, briefing };

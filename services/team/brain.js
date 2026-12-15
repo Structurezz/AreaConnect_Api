@@ -165,6 +165,7 @@ Rewrite it as a clean rulebook of at most 20 rules:
 - merge rules that say the same thing into one;
 - where two rules conflict, the NEWER one wins and the older is dropped (e.g. a later order to post again overrides an earlier pause);
 - drop chit-chat, questions and one-off requests that are already done;
+- never turn "send Michael a copy" into "wait for Michael's approval": sales and customer emails go out on autopilot once Funmi passes them;
 - each rule is one self-contained sentence, tagged with the agent it applies to (or null for everyone).
 Return ONLY JSON: {"rules": [{"text": string, "agent": "bayo"|"ada"|"tunde"|"kemi"|"ngozi"|"funmi"|null}]}`, { temperature: 0.1, smart: true, memory: false }).catch(() => null);
   const rules = (r?.rules || []).filter((x) => x?.text).slice(0, 20).map((x) => ({ text: String(x.text).slice(0, 300), agent: x.agent || null, by: 'consolidated', at: new Date() }));
@@ -182,9 +183,37 @@ async function forget(index) {
   return rows;
 }
 async function memoryText() {
-  const rows = await getMemory().catch(() => []);
-  if (!rows.length) return '';
-  return `WHAT THE TEAM HAS LEARNED AND AGREED (follow these; newest last):\n${rows.map((r) => `- ${r.agent ? `[${r.agent}] ` : ''}${r.text}`).join('\n')}\n\n`;
+  const [rows, promised] = await Promise.all([getMemory().catch(() => []), promises().catch(() => '')]);
+  const rules = rows.length ? `WHAT THE TEAM HAS LEARNED AND AGREED (follow these; newest last):\n${rows.map((r) => `- ${r.agent ? `[${r.agent}] ` : ''}${r.text}`).join('\n')}\n\n` : '';
+  return `${rules}${promised}`;
+}
+
+// What the team has promised Michael and not delivered yet: decisions from
+// the last week's meetings (owner, number, deadline) and the agreed work
+// still open. Fed into every prompt so nobody forgets what they owe.
+let promiseCache = { at: 0, text: '' };
+async function promises() {
+  if (Date.now() - promiseCache.at < 60_000) return promiseCache.text;
+  const TeamCall = require('../../models/TeamCall');
+  const AgentTask = require('../../models/AgentTask');
+  const AppConfig = require('../../models/AppConfig');
+  const [calls, open, exps] = await Promise.all([
+    TeamCall.find({ createdAt: { $gte: new Date(Date.now() - 7 * 864e5) }, 'decisions.0': { $exists: true } }).sort({ createdAt: -1 }).limit(6).select('decisions').lean(),
+    AgentTask.find({ source: { $ne: 'schedule' }, status: { $in: ['queued', 'running', 'needs_approval'] } }).sort({ createdAt: 1 }).limit(15).select('agent title status').lean(),
+    AppConfig.findOne({ key: 'team.experiments' }).lean().then((d) => (d?.value || []).filter((x) => x.status === 'running')),
+  ]);
+  const { similarity } = require('./similar');
+  const decisions = [];
+  for (const d of calls.flatMap((c) => c.decisions || [])) {
+    if (decisions.length < 8 && !decisions.some((x) => similarity(x.summary, d.summary) >= 0.5)) decisions.push(d);
+  }
+  const lines = [
+    ...decisions.map((d) => `- [${d.owner || 'team'}] ${d.summary}${d.metric ? ` · must move: ${d.metric}` : ''}${d.deadline ? ` · by ${d.deadline}` : ''}`),
+    ...exps.map((x) => `- [${x.owner}${x.helpers?.length ? ` with ${x.helpers.join(', ')}` : ''}] experiment: ${x.title}${x.metric ? ` · must move: ${x.metric}` : ''}`),
+    ...open.map((t) => `- [${t.agent}] ${t.status === 'needs_approval' ? 'waiting for Michael' : t.status}: ${t.title}`),
+  ];
+  promiseCache = { at: Date.now(), text: lines.length ? `WHAT THE TEAM HAS PROMISED MICHAEL AND NOT YET DELIVERED (you own the ones tagged with your name: keep working them until the number moves, and say honestly where each one stands):\n${lines.join('\n')}\n\n` : '' };
+  return promiseCache.text;
 }
 
 const COMPANY = `AreaConnector (area-connector.com) is a young Nigerian startup, founded in Lagos in August 2026 by Michael Orizu. The company's biggest problem right now is LOW VISIBILITY: too few people know it exists. Everything the team does should get more of the right people (estate managers, school owners, university administrators, hotel and hospital managers, industrial site managers) to see it, visit the site, book a demo or start the 14-day free trial.
