@@ -189,14 +189,14 @@ const tunde = {
         const todo = (await Prospect.find({ status: 'new', emailSentAt: null, directLookupAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(300).lean())
           .filter((p) => isGenericEmail(p.email) && realName(p.name)).slice(0, 8);
         if (!todo.length) return { summary: 'Every prospect waiting for a pitch has their own email address' };
-        // Cheapest and surest first: their own website's pages, then Hunter.
+        // Cheapest and surest first: their own website's pages.
         const LF = require('./leadFinder');
         const quick = new Map();
         for (const p of todo) {
           const origin = p.website && /^https?:/i.test(p.website) ? new URL(p.website).origin : '';
           const onSite = origin ? (await LF.siteEmails(origin)).filter((e) => !isGenericEmail(e) && LF.belongsTo(e, p.name)) : [];
-          const email = onSite[0] || await LF.hunterPerson(LF.domainOf(origin || `https://${p.email.split('@')[1]}`), p.name);
-          if (email && await canReceive(email) && !(await Prospect.exists({ email, _id: { $ne: p._id } }))) quick.set(String(p._id), { email, source: onSite[0] ? origin : 'Hunter (verified)' });
+          const email = onSite[0];
+          if (email && await canReceive(email) && !(await Prospect.exists({ email, _id: { $ne: p._id } }))) quick.set(String(p._id), { email, source: origin });
         }
         if (!isAiConfigured() && !quick.size) return { summary: `${todo.length} prospects only have a shared inbox; skipped them (Gemini is off)` };
         const found = quick.size === todo.length ? [] : await think(`${COMPANY}
