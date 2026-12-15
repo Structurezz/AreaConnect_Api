@@ -80,6 +80,7 @@ async function findLeads({ channel, area, want = 12, type }) {
 For each company: its own website, and the named people who run it (${channel.roles.join(', ')}) exactly as published on their site, LinkedIn or in the news. Leave people out rather than guess a name. A person's email only if you saw it published for them.
 Skip these companies, we already have them: ${companies.join(', ')}.
 Return ONLY a JSON array: [{"company": "", "website": "https://…", "city": "", "phone": "", "people": [{"name": "", "title": "", "email": ""}]}]`);
+  require('./usage').record('gemini-2.5-flash', res, 'search');
   const rows = (parseJson(res.response.text()) || []).filter((r) => r?.company && r.website).slice(0, want + 6);
 
   const out = [];

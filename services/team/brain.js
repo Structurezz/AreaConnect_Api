@@ -31,7 +31,7 @@ const parseJson = (raw) => {
 };
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini took too long')), ms))]);
 
-async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false, smart = false, thinking, memory = true } = {}) {
+async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = false, smart = false, thinking, memory = true, area = 'team' } = {}) {
   const run = async (modelName, ms) => {
     const model = getClient().getGenerativeModel({
       model: modelName,
@@ -42,6 +42,7 @@ async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = f
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const res = await withTimeout(model.generateContent(`${memory ? await memoryText() : ""}${prompt}`), ms);
+        require('./usage').record(modelName, res, search ? 'search' : area);
         return parseJson(res.response.text());
       } catch (err) {
         lastErr = err;
@@ -58,7 +59,7 @@ async function think(prompt, { temperature = 0.7, timeoutMs = 60_000, search = f
 
 // Look things up, then answer: up to `rounds` rounds of tool calls before the
 // final JSON. Returns { answer, lookups: [{ name, args }] }.
-async function investigate(prompt, { temperature = 0.5, timeoutMs = 100_000, rounds = 4, smart = true, thinking } = {}) {
+async function investigate(prompt, { temperature = 0.5, timeoutMs = 100_000, rounds = 4, smart = true, thinking, area = 'team' } = {}) {
   const T = require('./tools');
   const started = Date.now();
   const attempt = async (modelName) => {
@@ -75,6 +76,7 @@ You can look up the company's real data with the tools before you answer: check 
     const lookups = [];
     const send = async (ms) => {
       const res = await withTimeout(model.generateContent({ contents }), ms);
+      require('./usage').record(modelName, res, area);
       const content = res.response.candidates?.[0]?.content;
       if (content?.parts?.length) contents.push({ role: 'model', parts: content.parts });
       return res;
@@ -115,6 +117,7 @@ async function transcribe(buffer, mimeType = 'audio/wav') {
     { inlineData: { mimeType, data: buffer.toString('base64') } },
     { text: 'Transcribe exactly what the speaker says. They are a Nigerian founder talking to their team; it may include Nigerian English or Pidgin and names like Bayo, Chidi, Ada, Tunde, Kemi, Ngozi, Funmi, AreaConnector, Lekki, Ajah. Return ONLY the words spoken, no labels or notes. If nothing intelligible is said, return an empty string.' },
   ]), 30_000);
+  require('./usage').record(MODEL, res, 'calls');
   return res.response.text().replace(/^["'\s]+|["'\s]+$/g, '').trim();
 }
 

@@ -7,7 +7,8 @@ const { GoogleGenerativeAI, SchemaType } = require('@google/generative-ai');
 const { PRODUCT_FACTS } = require('../blogWriter');
 const { TIPS, FUN, FUN_KINDS, FUN_ORDER, TIP_CATEGORIES } = require('./content');
 
-const MODEL = process.env.SOCIAL_MODEL || 'gemini-2.5-flash';
+// Captions people read: the stronger model (Dec 2026).
+const MODEL = process.env.SOCIAL_MODEL || 'gemini-2.5-pro';
 const isAiConfigured = () => Boolean(process.env.GEMINI_API_KEY);
 
 let client;
@@ -19,8 +20,9 @@ function model(schema, temperature = 1) {
 async function ask(schema, prompt, temperature) {
   const result = await Promise.race([
     model(schema, temperature).generateContent({ contents: [{ role: 'user', parts: [{ text: prompt }] }] }),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('AI took too long — try again')), 45000)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('AI took too long — try again')), 90000)),
   ]);
+  require('../team/usage').record(MODEL, result, 'social');
   return JSON.parse(result.response.text().replace(/```json|```/g, '').trim());
 }
 

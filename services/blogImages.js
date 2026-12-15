@@ -42,6 +42,7 @@ Summary: "${excerpt || ''}"
 Rules: 2–5 plain words describing a realistic, positive, professional scene (e.g. "hospital corridor visitors", "school entrance parents", "hotel reception desk", "security guard gate", "factory workers safety helmet"). No brand names, no text, no abstract concepts.
 Return ONLY JSON: {"query": string}`;
     const res = await model.generateContent(prompt);
+    require('./team/usage').record(process.env.BLOG_MODEL || 'gemini-2.5-flash', res, 'articles');
     const q = String(JSON.parse(res.response.text().trim().replace(/^```json\s*|```$/g, '')).query || '').trim();
     return q.split(/\s+/).slice(0, 6).join(' ') || fallback;
   } catch {
@@ -112,6 +113,7 @@ If no photo clearly fits, answer -1.
 Return ONLY JSON: {"best": number (photo number) or -1 if none fit}`;
   try {
     const res = await model.generateContent([{ text: prompt }, ...parts]);
+    require('./team/usage').record(process.env.BLOG_MODEL || 'gemini-2.5-flash', res, 'articles');
     const best = Number(JSON.parse(res.response.text().trim().replace(/^```json\s*|```$/g, '')).best);
     return Number.isInteger(best) && best >= 0 && best < shown.length ? cands.indexOf(shown[best]) : -1;
   } catch { return 0; }

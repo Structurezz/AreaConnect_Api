@@ -99,14 +99,21 @@ async function dataPack() {
 - Customers: ${cust.total}; ${j((cust.rows || []).slice(0, 12).map((c) => `${c.name} ${c.status}${c.activeThisWeek ? ' active' : ' quiet'}`))}`;
 }
 async function buildBriefing(now) {
-  const { lastDay, factsFor, instructions } = require('./meetings');
+  const { lastDay, instructions } = require('./meetings');
   const [m, work, asks, waiting, qa] = await Promise.all([
     M.snapshot(now), lastDay(now), instructions(now),
     AgentTask.find({ status: 'needs_approval' }).select('agent summary').limit(10).lean(),
     AgentActivity.find({ agent: 'funmi', kind: { $in: ['alert', 'insight'] }, at: { $gte: new Date(+now - 864e5) } }).sort({ at: -1 }).limit(8).lean(),
   ]);
-  const team = AGENTS.map((a) => `- "${a.key}": ${a.name}, ${a.role}. ${a.mission}\n  ${a.expertise || ''}`).join('\n');
+  // Kept tight (it was ~63k characters, re-read on every answer): roles,
+  // not full CVs; each agent's headline work, clipped; the latest asks only.
+  const team = AGENTS.map((a) => `- "${a.key}": ${a.name}, ${a.role}. ${a.mission}`).join('\n');
   const pack = await dataPack().catch(() => '');
+  const clip = (t, n = 160) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+  const work24 = AGENTS.map((a) => {
+    const w = work[a.key];
+    return `## ${a.name}: done ${w.done.slice(0, 5).map((x) => clip(x)).join(' | ') || 'nothing finished'}${w.failed.length ? `\n  failed: ${w.failed.slice(0, 2).map((x) => clip(x, 120)).join(' | ')}` : ''}${w.agreed.length ? `\n  agreed work finished: ${w.agreed.slice(0, 3).map((x) => clip(x)).join(' | ')}` : ''}${w.open.length ? `\n  agreed work open: ${w.open.slice(0, 4).map((x) => clip(x, 110)).join(' | ')}` : ''}${w.notes.length ? `\n  noticed: ${w.notes.slice(0, 3).map((x) => clip(x, 140)).join(' | ')}` : ''}`;
+  }).join('\n');
   return `The team on the call:
 ${team}
 
@@ -114,11 +121,11 @@ Live numbers:
 ${M.brief(m)}
 
 Each agent's last 24 hours:
-${factsFor(work)}
+${work24}
 
-Waiting for Michael's OK: ${waiting.map((t) => `${byKey[t.agent]?.name}: ${t.summary}`).join(' | ') || 'nothing'}
-What Funmi (quality) flagged in 24 h: ${qa.map((r) => r.text).join(' | ') || 'nothing'}
-${asks ? `Michael's recent instructions:\n${asks}` : ''}
+Waiting for Michael's OK: ${waiting.map((t) => `${byKey[t.agent]?.name}: ${clip(t.summary, 140)}`).join(' | ') || 'nothing'}
+What Funmi (quality) flagged in 24 h: ${qa.slice(0, 5).map((r) => clip(r.text, 160)).join(' | ') || 'nothing'}
+${asks ? `Michael's recent instructions (latest last):\n${asks.split('\n').slice(-10).map((x) => clip(x, 200)).join('\n')}` : ''}
 
 ${pack}`;
 }
@@ -176,7 +183,7 @@ Only add an action when someone clearly commits to it on the call.
 ${!solo && about ? `Also set the agenda for this meeting, built around Michael's topic: 2–4 sharp questions, each with the agent who must answer it.` : ''}
 
 ${PROMPTS_RULE}
-Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${!solo && about ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}, "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 1024 }).catch(() => null);
+Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${!solo && about ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}, "prompts": {"debate": [string, string], "ask": [string, string]}}`, { area: 'calls', temperature: 0.8, timeoutMs: 45_000, thinking: 1024 }).catch(() => null);
   }
   let lines = cleanLines(r?.lines, crew);
   if (!lines.length) {
@@ -231,7 +238,7 @@ Set "itemDone": true when item ${at + 1} has been settled. Set "meetingDone": tr
 ${ACTIONS()}
 
 ${PROMPTS_RULE}
-Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"|null}], "itemDone": boolean, "meetingDone": boolean, "decision": {"summary": string, "why": string, "owner": string, "metric": string, "deadline": string} | null, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${needAgenda ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}, "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 1536 }).catch(() => null);
+Return ONLY JSON: {"lines": [{"agent": "${crew.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"|null}], "itemDone": boolean, "meetingDone": boolean, "decision": {"summary": string, "why": string, "owner": string, "metric": string, "deadline": string} | null, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}]${needAgenda ? ', "agenda": [{"title": string, "owner": string (agent key)}]' : ''}, "prompts": {"debate": [string, string], "ask": [string, string]}}`, { area: 'calls', temperature: 0.8, timeoutMs: 45_000, thinking: 1536 }).catch(() => null);
   }
   const lines = cleanLines(r?.lines, crew);
   if (!lines.length) return { call, lines: [], done: false, error: 'The meeting stalled for a moment' };
@@ -287,7 +294,7 @@ No fake consensus and no fence-sitting: the winner must be the move most likely 
 ${ACTIONS()}
 
 ${PROMPTS_RULE}
-Return ONLY JSON: {"lines": [{"agent": "${debaters.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"}], "decision": {"summary": string, "why": string, "owner": string (agent key), "metric": string, "deadline": string}, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}], "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.8, timeoutMs: 45_000, thinking: 2048 }).catch(() => null);
+Return ONLY JSON: {"lines": [{"agent": "${debaters.join('"|"')}", "text": string, "kind": "position"|"challenge"|"rebuttal"|"decision"}], "decision": {"summary": string, "why": string, "owner": string (agent key), "metric": string, "deadline": string}, "actions": [{"agent": string, "job": string, "title": string, "input": object, "by": string}], "prompts": {"debate": [string, string], "ask": [string, string]}}`, { area: 'calls', temperature: 0.8, timeoutMs: 45_000, thinking: 2048 }).catch(() => null);
   }
   let lines = cleanLines(r?.lines, debaters);
   if (!lines.length) lines = [{ agent: debaters[0], text: isAiConfigured() ? 'We couldn\'t get the debate going just now, Michael. Ask again and we\'ll go at it.' : 'Gemini is off, so we can\'t debate right now.', at: new Date() }];
@@ -338,8 +345,8 @@ async function reply(id, text, to = 'team', team) {
     const prompt = replyPrompt(call.transcript, mine, addressed, await briefing(), crew);
     // A call has to feel live: the fast model with a little thinking, the
     // data already in the briefing, tools only for something more specific.
-    const inv = await investigate(prompt, { temperature: 0.6, timeoutMs: 35_000, smart: false, rounds: 2, thinking: 1024 }).catch((err) => { console.warn('[team call] investigate failed:', err.message); return null; });
-    r = inv?.answer || await think(prompt, { temperature: 0.7, timeoutMs: 25_000, thinking: 512 }).catch(() => null);
+    const inv = await investigate(prompt, { area: 'calls', temperature: 0.6, timeoutMs: 35_000, smart: false, rounds: 2, thinking: 1024 }).catch((err) => { console.warn('[team call] investigate failed:', err.message); return null; });
+    r = inv?.answer || await think(prompt, { area: 'calls', temperature: 0.7, timeoutMs: 25_000, thinking: 512 }).catch(() => null);
     checked = (inv?.lookups || []).map((l) => `${l.name}${l.args && Object.keys(l.args).length ? ` (${Object.entries(l.args).map(([k, v]) => `${k}: ${v}`).join(', ')})` : ''}`);
   }
   let lines = cleanLines(r?.lines, crew);
@@ -436,7 +443,7 @@ ${say(call.transcript.slice(-20))}
 Each newcomer says a quick hello and adds what their own area brings to what's being discussed right now, with a real number (1–2 lines each). Only ${names(fresh)} speak.
 
 ${PROMPTS_RULE}
-Return ONLY JSON: {"lines": [{"agent": "${fresh.join('"|"')}", "text": string}], "prompts": {"debate": [string, string], "ask": [string, string]}}`, { temperature: 0.7, timeoutMs: 40_000, thinking: 512 }).catch(() => null);
+Return ONLY JSON: {"lines": [{"agent": "${fresh.join('"|"')}", "text": string}], "prompts": {"debate": [string, string], "ask": [string, string]}}`, { area: 'calls', temperature: 0.7, timeoutMs: 40_000, thinking: 512 }).catch(() => null);
   }
   let lines = cleanLines(r?.lines, fresh);
   if (!lines.length) lines = fresh.map((k) => ({ agent: k, text: `${byKey[k].name} here, Michael. I'm caught up and ready.`, at: new Date() }));
@@ -467,7 +474,7 @@ Tasks agreed and logged: ${started.map((p) => `${byKey[p.agent].name}: ${p.title
 
 ${byKey[lead].name} wraps up in one or two spoken lines (what was decided, who does what), thanks Michael.
 Also list what the team must REMEMBER from this call for every future day: Michael's decisions, preferences, corrections and rules, and lessons learned (0–5 items, each one self-contained sentence, e.g. "Michael wants WhatsApp follow-ups for facility managers who open the pitch twice"). Only lasting things, not today's tasks, not slogans or mood ("war footing", "nobody rests"), not email addresses, and nothing the team already knows.
-Return ONLY JSON: {"headline": string (one-line summary of the call), "lines": [{"agent": "${lead}", "text": string}], "remember": [{"text": string, "agent": string|null}]}`, { temperature: 0.5, timeoutMs: 30_000, thinking: 1024 }).catch(() => null);
+Return ONLY JSON: {"headline": string (one-line summary of the call), "lines": [{"agent": "${lead}", "text": string}], "remember": [{"text": string, "agent": string|null}]}`, { area: 'calls', temperature: 0.5, timeoutMs: 30_000, thinking: 1024 }).catch(() => null);
     if (r?.remember?.length) await remember(r.remember.map((x) => ({ text: x.text, agent: byKey[x.agent] ? x.agent : null })), 'call').catch(() => {});
   }
   const lines = quiet ? [] : cleanLines(r?.lines, crew);

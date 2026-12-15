@@ -306,7 +306,7 @@ You are writing short follow-up emails (signed off later as Michael Orizu, the f
 People:
 ${due.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company} (${p.type}, ${p.city || 'Nigeria'})`).join('\n')}
 
-Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.8 }).catch(() => null);
+Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.8, smart: true, timeoutMs: 120_000 }).catch(() => null);
         }
         const drafts = due.map((p, i) => {
           const ai = Array.isArray(emails) ? emails.find((e) => e.n === i + 1) : null;
@@ -623,7 +623,7 @@ You are Ngozi, AreaConnector's customer success manager. ${ngozi.expertise}
 You are writing short check-in emails (signed later as Michael Orizu, founder) to managers whose site has had no visitor passes in a week. 50–90 words each: friendly, no guilt, offer one concrete tip to get value (e.g. invite residents with the CSV bulk invite, set up guards on the AreaGuards app, create a payment schedule) and offer a quick call. No sign-off.
 Sites:
 ${todo.map((s, i) => `${i + 1}. ${s.name}, manager ${s.manager || 'unknown'}, ${s.status === 'expired' ? 'subscription lapsed (win them back gently)' : s.status === 'active' ? 'paying customer' : 'on free trial'}${s.trialEndsAt && new Date(s.trialEndsAt) > ctx.now ? `, trial ends ${new Date(s.trialEndsAt).toDateString()}` : ''}, joined ${s.ageDays} days ago`).join('\n')}
-Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.7 }).catch(() => null);
+Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.7, smart: true, timeoutMs: 120_000 }).catch(() => null);
         }
         const emails = todo.map((s, i) => {
           const a = Array.isArray(ai) ? ai.find((e) => e.n === i + 1) : null;

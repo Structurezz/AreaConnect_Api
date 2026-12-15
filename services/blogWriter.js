@@ -118,6 +118,7 @@ function clean(article, category) {
 async function draft(category, topic, sector = 'estate') {
   const prompt = `You are the editor of the AreaConnector blog.\n${PRODUCT_FACTS}\n${RULES(sector)}\nWrite an article in the "${category}" category on this topic:\n"${topic}"\n${SCHEMA_HINT}`;
   const res = await model().generateContent(prompt);
+  require('./team/usage').record(MODEL, res, 'articles');
   const text = res.response.text().trim().replace(/^```json\s*|```$/g, '');
   return clean(JSON.parse(text), category);
 }
@@ -135,6 +136,7 @@ async function freshTopics(sector, n = 10) {
   const S = SECTORS[sector];
   const prompt = `${PRODUCT_FACTS}\nSuggest ${n} new, specific, genuinely useful blog article topics for ${S.audience}, about running ${S.name} in Nigeria and related to what AreaConnector offers them. Use their words (${S.words}). Spread them across these categories: ${CATEGORIES.join(', ')}. Do not repeat or closely paraphrase any of these existing titles:\n${existing.map((t) => `- ${t}`).join('\n')}\nReturn ONLY JSON: [{"category": string, "topic": string}]`;
   const res = await model().generateContent(prompt);
+  require('./team/usage').record(MODEL, res, 'articles');
   const list = JSON.parse(res.response.text().trim().replace(/^```json\s*|```$/g, ''));
   return list.filter((t) => CATEGORIES.includes(t.category) && t.topic).map((t) => [t.category, t.topic, sector]);
 }

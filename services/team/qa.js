@@ -79,7 +79,7 @@ You are Funmi, AreaConnector's quality lead. Before any email leaves the company
 Emails (signed later as Michael Orizu, founder):
 ${written.map((e, i) => `#${i + 1} To ${e.name || e.site} <${e.email}>${e.company ? ` at ${e.company}` : ''}\nSubject: ${e.subject}\n${e.text}`).join('\n\n---\n\n')}
 
-Return ONLY JSON: {"verdicts": [{"n": number, "ok": boolean, "why": string (short, only when not ok)}], "note": string (one line on the batch overall)}`, { temperature: 0.2, timeoutMs: 45_000 }).catch(() => null);
+Return ONLY JSON: {"verdicts": [{"n": number, "ok": boolean, "why": string (short, only when not ok)}], "note": string (one line on the batch overall)}`, { temperature: 0.2, timeoutMs: 90_000, smart: true }).catch(() => null);
     for (const v of res?.verdicts || []) {
       const e = written[v.n - 1];
       if (e && v.ok === false) flag(e, String(v.why || 'Funmi wants you to read this one').slice(0, 200));
@@ -184,7 +184,7 @@ You are Funmi, the quality lead. Check this new work for real problems only: cla
 ${articles.map((a) => `ARTICLE “${a.title}”: ${a.excerpt}\n${(a.body || []).slice(0, 14).map((b) => b.text || (b.items || []).join('; ')).join('\n').slice(0, 2500)}`).join('\n\n')}
 ${posts.map((p, i) => `SOCIAL POST ${i + 1} (${p.format}): ${String(p.caption || '').slice(0, 600)}`).join('\n\n')}
 
-Return ONLY JSON: {"issues": [string] (empty if it's all fine; each names the piece and the problem)}`, { temperature: 0.2 }).catch(() => null);
+Return ONLY JSON: {"issues": [string] (empty if it's all fine; each names the piece and the problem)}`, { temperature: 0.2, smart: true }).catch(() => null);
     issues.push(...(res?.issues || []).map((x) => String(x).slice(0, 240)));
   }
   issues.slice(0, 6).forEach((t) => ctx.log('alert', t));
