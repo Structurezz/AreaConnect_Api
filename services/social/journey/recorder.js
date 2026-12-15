@@ -134,7 +134,7 @@ class Recording {
   }
 
   push(screen, extra = {}) {
-    this.frames.push({ screen, caption: this.caption, app: this.app ? { name: this.app.name, color: this.app.color } : null, statusBg: this.statusBg, ...extra });
+    this.frames.push({ screen, caption: this.caption, app: this.app ? { name: this.app.name, color: this.app.color, who: this.app.who } : null, statusBg: this.statusBg, ...extra });
   }
 
   get last() { return this.frames[this.frames.length - 1]?.screen; }

@@ -13,19 +13,27 @@
   #stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; font-family: Inter, system-ui, sans-serif; color: #fff;
     background: radial-gradient(ellipse 760px 900px at 50% 70%, rgba(16,185,129,.28), transparent 70%), radial-gradient(ellipse 600px 500px at 100% 0%, rgba(16,185,129,.16), transparent 70%), linear-gradient(170deg, var(--navy2), var(--navy) 55%); }
   .grid { position: absolute; inset: 0; opacity: .07; background-image: linear-gradient(rgba(255,255,255,.6) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.6) 1px, transparent 1px); background-size: 72px 72px; mask-image: linear-gradient(#000, transparent 60%); }
-  #logo { position: absolute; left: 64px; top: 56px; height: 88px; width: auto; }
+  #logo { position: absolute; left: 64px; top: 60px; }
+  .brand { display: flex; align-items: center; gap: 18px; }
+  .brand .badge { width: 76px; height: 76px; border-radius: 22px; background: #10b981; display: grid; place-items: center; box-shadow: 0 10px 24px -8px rgba(16,185,129,.6); }
+  .brand .badge svg { width: 46px; height: 46px; }
+  .brand .word { font-weight: 800; font-size: 44px; letter-spacing: -1px; color: #fff; }
+  .brand .word em { font-style: normal; color: #34d399; }
+  .card .mark .brand { transform: scale(1.35); }
   #app { position: absolute; right: 64px; top: 72px; display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 28px; padding: 12px 24px 12px 14px; border-radius: 40px; background: rgba(255,255,255,.08); border: 1.5px solid rgba(255,255,255,.14); }
+  #app small { font-weight: 600; font-size: 24px; color: rgba(255,255,255,.7); }
+  #app small:empty { display: none; }
   #app i { width: 30px; height: 30px; border-radius: 9px; display: block; }
 
   /* caption */
-  #cap { position: absolute; left: 72px; right: 72px; top: 190px; height: 300px; }
+  #cap { position: absolute; left: 72px; right: 72px; top: 182px; height: 290px; }
   #cap .eyebrow { display: inline-flex; align-items: center; gap: 12px; font-weight: 800; font-size: 26px; letter-spacing: 5px; text-transform: uppercase; color: var(--em2); }
   #cap .eyebrow b { display: inline-grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: var(--em); color: var(--navy); letter-spacing: 0; font-size: 26px; font-weight: 900; }
-  #cap .headline { margin-top: 20px; font-weight: 800; font-size: 66px; line-height: 1.08; letter-spacing: -1.5px; color: #fff; }
+  #cap .headline { text-wrap: balance; margin-top: 20px; font-weight: 800; font-size: 66px; line-height: 1.08; letter-spacing: -1.5px; color: #fff; }
   #cap .headline em { font-style: normal; color: var(--em2); }
 
   /* phone: a 390×844 page under a 44pt status bar */
-  #phone { --w: 520px; --pad: 16px; position: absolute; left: 50%; top: 520px; transform: translateX(-50%);
+  #phone { --w: 545px; --pad: 16px; position: absolute; left: 50%; top: 486px; transform: translateX(-50%);
     width: calc(var(--w) + var(--pad) * 2); padding: var(--pad); background: #05080d; border-radius: calc(var(--w) * .15);
     box-shadow: 0 60px 120px -30px rgba(0,0,0,.7), 0 0 0 2px #1f2a37 inset, 0 0 0 6px rgba(16,185,129,.14); }
   #screen { position: relative; width: var(--w); height: calc(var(--w) * 888 / 390); border-radius: calc(var(--w) * .125); overflow: hidden; background: #fff; display: flex; flex-direction: column; }
@@ -40,16 +48,16 @@
   #tap .finger { position: absolute; width: 74px; height: 74px; left: -37px; top: -37px; border-radius: 50%; background: radial-gradient(circle at 40% 38%, rgba(255,255,255,.95), rgba(226,232,240,.75) 60%, rgba(148,163,184,.55)); box-shadow: 0 8px 22px rgba(0,0,0,.35); border: 3px solid rgba(255,255,255,.9); }
   #tap .ring { position: absolute; width: 74px; height: 74px; left: -37px; top: -37px; border-radius: 50%; border: 5px solid var(--em); }
 
-  #pill { position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); display: flex; align-items: center; gap: 16px;
+  #pill { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); display: flex; align-items: center; gap: 16px;
     background: var(--em); color: var(--navy); font-weight: 900; font-size: 36px; padding: 18px 22px 18px 40px; border-radius: 60px; white-space: nowrap; box-shadow: 0 14px 30px -10px rgba(16,185,129,.6); }
   #pill .arrow { width: 44px; height: 44px; border-radius: 50%; background: var(--navy); display: grid; place-items: center; }
 
   /* opening title and end card */
   .card { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; text-align: center; z-index: 10; padding: 110px;
     background: radial-gradient(ellipse 800px 700px at 50% 45%, rgba(16,185,129,.30), transparent 70%), rgba(11,22,38,.94); }
-  .card .mark { height: 120px; }
+  .card .mark { display: flex; justify-content: center; }
   .card .kicker { margin-top: 70px; font-weight: 800; font-size: 30px; letter-spacing: 6px; text-transform: uppercase; color: var(--em2); }
-  .card .big { margin-top: 26px; font-weight: 900; font-size: 100px; line-height: 1.02; letter-spacing: -3px; }
+  .card .big { text-wrap: balance; margin-top: 26px; font-weight: 900; font-size: 100px; line-height: 1.02; letter-spacing: -3px; }
   .card .big em { font-style: normal; color: var(--em2); }
   .card .sub { margin-top: 34px; font-weight: 600; font-size: 38px; line-height: 1.35; color: #b9cbc6; }
   .card .cta { margin-top: 70px; background: var(--em); color: var(--navy); font-weight: 900; font-size: 50px; padding: 30px 60px; border-radius: 80px; box-shadow: 0 20px 40px -12px rgba(16,185,129,.6); }
@@ -59,8 +67,8 @@
 <body>
 <div id="stage">
   <div class="grid"></div>
-  <svg id="logo" viewBox="0 0 97 44" height="88" width="194"><defs><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="97" height="44"><rect width="97" height="44" fill="#fff"/><text x="12" y="40" font-size="30" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700" fill="#000" stroke="#000" stroke-width="3.6" stroke-linejoin="round">C</text></mask></defs><text x="2" y="25" font-size="30" fill="#fff" mask="url(#cut)" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">A</text><text x="12" y="40" font-size="30" fill="#10B981" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">C</text><text x="22" y="15.5" font-size="14" fill="#fff" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">rea</text><text x="34.5" y="40" font-size="14" fill="#10B981" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-weight="700">onnector</text></svg>
-  <div id="app"><i></i><span></span></div>
+  <div id="logo"><div class="brand"><span class="badge"><svg viewBox="0 0 40 40" fill="none"><path d="M20 4L6 12v16l14 8 14-8V12L20 4z" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"/><path d="M20 9L9 15.5v13L20 35l11-6.5v-13L20 9z" fill="rgba(255,255,255,0.2)"/><text x="20" y="25" text-anchor="middle" fill="#fff" font-size="11" font-weight="800" font-family="Inter,system-ui,sans-serif">AC</text></svg></span><span class="word">Area<em>Connector</em></span></div></div>
+  <div id="app"><i></i><span></span><small></small></div>
   <div id="cap"><div class="eyebrow"></div><div class="headline"></div></div>
   <div id="phone"><div id="screen"><div id="island"></div>
     <div id="status"><span>9:41</span><span>
@@ -71,13 +79,11 @@
     <div id="view"><img id="a"><img id="b"><div id="tap"><div class="ring"></div><div class="finger"></div></div></div>
   </div></div>
   <div id="pill">area-connector.com <span class="arrow"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></div>
-  <div id="intro" class="card"><svg class="mark" viewBox="0 0 97 44" height="120" width="265"><use href="#logo"/></svg><div class="kicker"></div><div class="big"></div><div class="sub"></div></div>
-  <div id="end" class="card"><svg class="mark" viewBox="0 0 97 44" height="120" width="265"></svg><div class="big"></div><div class="sub"></div><div class="cta">Start your free trial</div><div class="url">area-connector.com</div></div>
+  <div id="intro" class="card"><div class="mark"><div class="brand"><span class="badge"><svg viewBox="0 0 40 40" fill="none"><path d="M20 4L6 12v16l14 8 14-8V12L20 4z" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"/><path d="M20 9L9 15.5v13L20 35l11-6.5v-13L20 9z" fill="rgba(255,255,255,0.2)"/><text x="20" y="25" text-anchor="middle" fill="#fff" font-size="11" font-weight="800" font-family="Inter,system-ui,sans-serif">AC</text></svg></span><span class="word">Area<em>Connector</em></span></div></div><div class="kicker"></div><div class="big"></div><div class="sub"></div></div>
+  <div id="end" class="card"><div class="mark"><div class="brand"><span class="badge"><svg viewBox="0 0 40 40" fill="none"><path d="M20 4L6 12v16l14 8 14-8V12L20 4z" stroke="rgba(255,255,255,0.35)" stroke-width="1.5"/><path d="M20 9L9 15.5v13L20 35l11-6.5v-13L20 9z" fill="rgba(255,255,255,0.2)"/><text x="20" y="25" text-anchor="middle" fill="#fff" font-size="11" font-weight="800" font-family="Inter,system-ui,sans-serif">AC</text></svg></span><span class="word">Area<em>Connector</em></span></div></div><div class="big"></div><div class="sub"></div><div class="cta">Start your free trial</div><div class="url">area-connector.com</div></div>
 </div>
 <script>
   const $ = (s) => document.querySelector(s);
-  // Both cards reuse the header wordmark.
-  for (const m of document.querySelectorAll('.card .mark')) m.innerHTML = $('#logo').innerHTML.replace(/id="cut"/, 'id="cut2"').replace(/url\(#cut\)/, 'url(#cut2)');
   const ease = (p) => 1 - Math.pow(1 - Math.min(1, Math.max(0, p)), 3);
   const load = (img, src) => new Promise((ok) => {
     if (!src) { img.removeAttribute('src'); img.dataset.src = ''; return ok(); }
@@ -98,6 +104,7 @@
     const app = f.app || {};
     $('#app').style.display = app.name ? 'flex' : 'none';
     $('#app span').textContent = app.name || '';
+    $('#app small').textContent = app.who ? `· ${app.who}` : '';
     $('#app i').style.background = app.color || '#10b981';
     const sb = f.statusBg || '#ffffff';
     $('#status').style.setProperty('--sb', sb);

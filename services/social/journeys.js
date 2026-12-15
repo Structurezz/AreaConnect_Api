@@ -30,8 +30,8 @@ const { CONFIG_KEY } = require('../../utils/demoSite');
 const API = (process.env.JOURNEY_API_URL || `${(process.env.PUBLIC_API_URL || 'https://areaconnectapi-production.up.railway.app').replace(/\/+$/, '')}/api`).replace(/\/+$/, '');
 const RESIDENTS = (process.env.JOURNEY_RESIDENTS_URL || 'https://areamates.area-connector.com').replace(/\/+$/, '');
 const GUARD = (process.env.JOURNEY_GUARD_URL || 'https://areaguards.area-connector.com').replace(/\/+$/, '');
-const MATES = { name: 'AreaMates', color: '#6366f1' };
-const GUARDS = { name: 'AreaGuards', color: '#0ea5e9' };
+const MATES = { name: 'AreaMates', color: '#6366f1', who: 'Tolu, resident' };
+const GUARDS = { name: 'AreaGuards', color: '#0ea5e9', who: 'Musa, guard' };
 const END = { big: 'Every gate, guest and payment.<br><em>One app.</em>', sub: 'Visitors · Security · Payments · Community' };
 const END_LINE = 'Start your free trial today, at area-connector.com.';
 
@@ -307,9 +307,9 @@ JOURNEYS.day = {
   label: 'A day with AreaConnector (2 min)',
   headline: `A day at the estate with ${DAY_NAME}`,
   chapters: [
-    ['dues', { kicker: '8:00 AM · Morning', big: 'Service charge due?<br><em>Paid before breakfast</em>', sub: `A day with ${DAY_NAME} · real app, real taps`, line: `This is ${DAY_NAME}'s day, on the real AreaConnector app. Eight a.m. The service charge is due.` }],
-    ['visitor', { kicker: '2:00 PM · Afternoon', big: 'A guest at the gate<br>in <em>under a minute</em>', sub: 'No calls to the gate', line: `Two p.m. A friend is coming over. Here's how they get in.` }],
-    ['sos', { kicker: '11:00 PM · Night', big: 'Something\'s wrong?<br><em>Help is one press away</em>', sub: 'Security sees it instantly', line: `Eleven p.m. Something doesn't feel right. Here's what happens when ${DAY_NAME} presses SOS.` }],
+    ['dues', { kicker: `Part 1 of 3 · Meet ${DAY_NAME}`, big: 'Service charge<br><em>is due</em>', sub: `${DAY_NAME} lives on an estate that uses AreaConnector. Real app, real taps.`, line: `Meet ${DAY_NAME}. ${DAY_NAME}'s estate runs on AreaConnector, and this is the real app. First, the service charge is due.` }],
+    ['visitor', { kicker: 'Part 2 of 3 · A guest', big: 'A friend is coming.<br><em>No calls to the gate</em>', sub: `${DAY_NAME} sends a pass. Musa, the guard, checks it.`, line: `Next, a friend is coming over. ${DAY_NAME} sends a pass, and Musa at the gate checks it.` }],
+    ['sos', { kicker: 'Part 3 of 3 · An emergency', big: 'Something\'s wrong?<br><em>Help is one press away</em>', sub: 'Watch what Musa sees at the gate', line: `And if something ever goes wrong, here's what happens when ${DAY_NAME} presses SOS.` }],
   ],
 };
 JOURNEYS.day.intro = JOURNEYS.day.chapters[0][1];
@@ -318,7 +318,8 @@ JOURNEYS.day.run = async (ctx) => {
   let offset = 0;
   for (const [i, [k, card]] of JOURNEYS.day.chapters.entries()) {
     const base = offset;
-    await JOURNEYS[k].run({ ...ctx, introCard: card, introVoice: ctx.chapterVoices[i], say: (n) => ctx.say(base + n) });
+    // Steps are numbered within each part (1, 2, 3…), not across the Reel.
+    await JOURNEYS[k].run({ ...ctx, introCard: card, introVoice: ctx.chapterVoices[i], say: (n) => ctx.say(base + n, n + 1) });
     offset += JOURNEYS[k].steps.length;
   }
 };
@@ -344,7 +345,7 @@ async function recordJourney(browser, key, { workDir, seed } = {}) {
   const rec = await new R.Recording(join(workDir, 'shots')).init();
   const ctx = {
     rec, browser, tokens, introCard: J.intro, introVoice, chapterVoices,
-    say: (i) => { const s = J.steps[i]; rec.say(i + 1, s.eyebrow, s.text, stepVoices[i]); },
+    say: (i, shown = i + 1) => { const s = J.steps[i]; rec.say(shown, s.eyebrow, s.text, stepVoices[i]); },
   };
   const t0 = Date.now();
   try {

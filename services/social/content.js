@@ -590,11 +590,11 @@ We hope you never need it. If you do, it's one press away.`,
   {
     key: 'day', steps: 'visitor-journey', path: '/mates', daily: true,
     eyebrow: 'Real app · A day at the estate (2 min)',
-    caption: `One day at the estate, on the real AreaConnector app. No mockups, no actors, just real taps 👇
+    caption: `Meet Tolu. Tolu's estate runs on AreaConnector, and this is the real app: no mockups, no actors, just real taps 👇
 
-☀️ 8:00 AM: Service charge is due. Tolu opens AreaMates, sees the invoice and pays by card, transfer or USSD. The receipt is saved right there 🧾
-🌤️ 2:00 PM: A friend is coming. One tap makes a pass with a QR and a 6-digit code, shared on WhatsApp. The guard checks the code and they're in. Tolu knows the moment they arrive ✅
-🌙 11:00 PM: Something feels wrong. Tolu presses SOS. The guard's phone sounds a siren straight away, taps "I'm on it", and the manager follows it live 🚨
+1️⃣ Service charge is due. Tolu opens AreaMates, sees the invoice and pays by card, transfer or USSD. The receipt is saved right there 🧾
+2️⃣ A friend is coming. One tap makes a pass with a QR and a 6-digit code, shared on WhatsApp. Musa at the gate checks the code and they're in. Tolu knows the moment they arrive ✅
+3️⃣ Something goes wrong. Tolu presses SOS. Musa's phone sounds a siren straight away, Musa taps "I'm on it", and the manager follows it live 🚨
 
 Payments, visitors and safety for your whole estate, in one app.`,
     tags: '#DayInTheLife #SmartEstate #EstateLife #Lagos',
