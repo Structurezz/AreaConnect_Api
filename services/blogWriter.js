@@ -161,8 +161,8 @@ async function nextTopic() {
   return ideas.find(([, t]) => !used.has(topicKey(t))) || null;
 }
 
-// Finds a fitting stock photo, stores it in GridFS and saves it on the article.
-// Never fails the article: without a photo the site shows its fallback cover.
+// Finds a fitting stock photo (Pixabay/Pexels), stores it in GridFS and saves
+// it on the article. Returns the article; article.cover.url is set on success.
 async function attachCover(article) {
   if (!blogImages.isConfigured() || article.cover?.url) return article;
   try {
@@ -175,7 +175,43 @@ async function attachCover(article) {
   return article;
 }
 
-/** Writes and publishes one article. `topic` is optional ([category, title]). */
+// No article goes live without a cover photo. Written articles start as
+// drafts; this attaches the photo and publishes. Without one the article
+// stays a draft (awaitingCover) and the hourly tick tries again.
+async function publishWithCover(article) {
+  await attachCover(article);
+  if (!article.cover?.url) {
+    if (!article.awaitingCover || article.status !== 'draft') { article.status = 'draft'; article.awaitingCover = true; await article.save(); }
+    return false;
+  }
+  article.status = 'published';
+  article.awaitingCover = false;
+  article.publishedAt = new Date();
+  await article.save();
+  if (process.env.NETLIFY_BUILD_HOOK) {
+    fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' }).catch((e) => console.error('[blog] landing rebuild hook failed:', e.message));
+  }
+  return true;
+}
+
+// Held drafts and any published article that somehow has no photo.
+async function fixMissingCovers({ limit = 10 } = {}) {
+  const rows = await Article.find({ $or: [{ awaitingCover: true }, { status: 'published', 'cover.url': { $in: ['', null] } }] }).sort({ publishedAt: -1 }).limit(limit);
+  const out = { published: [], covered: [], still: [] };
+  for (const a of rows) {
+    if (a.status === 'published') {
+      await attachCover(a);
+      (a.cover?.url ? out.covered : out.still).push(a.title);
+    } else {
+      (await publishWithCover(a) ? out.published : out.still).push(a.title);
+    }
+  }
+  if (out.covered.length && process.env.NETLIFY_BUILD_HOOK) fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' }).catch(() => {});
+  return out;
+}
+
+/** Writes one article and publishes it once it has a cover photo (else it
+ *  waits as a draft; check `.status`). `topic` is optional ([category, title]). */
 async function writeArticle(topic, { publishedAt = new Date() } = {}) {
   const [category, title, sector = 'estate'] = topic || (await nextTopic()) || [];
   if (!title) throw new Error('No topic available');
@@ -183,8 +219,8 @@ async function writeArticle(topic, { publishedAt = new Date() } = {}) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const a = await draft(category, title, sector);
-      const created = await Article.create({ ...a, slug: await uniqueSlug(a.title), topicKey: topicKey(title), sector, publishedAt });
-      await attachCover(created);
+      const created = await Article.create({ ...a, slug: await uniqueSlug(a.title), topicKey: topicKey(title), sector, publishedAt, status: 'draft', awaitingCover: true });
+      await publishWithCover(created);
       return created;
     } catch (err) {
       lastErr = err;
@@ -210,17 +246,16 @@ async function tick() {
   const now = new Date();
   const watHour = new Date(now.getTime() + WAT_OFFSET_MS).getUTCHours();
   if (watHour < 7) return;
-  if (await Article.exists({ source: 'gemini', publishedAt: { $gte: watDayStart(now) } })) return;
   running = true;
   try {
+    // Articles held for a photo, and published ones missing one, first.
+    const fixed = await fixMissingCovers().catch((err) => (console.error('[blog] cover retry failed:', err.message), null));
+    if (fixed && (fixed.published.length || fixed.covered.length)) console.log('[blog] covers added:', JSON.stringify(fixed));
+    // One new article a day; one still waiting for its photo counts as today's.
+    if (await Article.exists({ source: 'gemini', $or: [{ publishedAt: { $gte: watDayStart(now) }, status: 'published' }, { awaitingCover: true }] })) return;
     const a = await writeArticle();
-    console.log(`[blog] published "${a.title}"`);
-    // Rebuild the landing site so the new article gets its own prerendered
-    // page (title, description and cover photo in link previews).
-    if (process.env.NETLIFY_BUILD_HOOK) {
-      fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' })
-        .catch((e) => console.error('[blog] landing rebuild hook failed:', e.message));
-    }
+    // publishWithCover rebuilds the landing site (prerendered page + link preview).
+    console.log(a.status === 'published' ? `[blog] published "${a.title}"` : `[blog] wrote "${a.title}", held until it has a cover photo`);
   } catch (err) {
     console.error('[blog] daily article failed:', err.message);
   } finally {
@@ -235,4 +270,4 @@ function startBlogWriter({ intervalMs = 60 * 60_000 } = {}) {
   console.log('[blog] daily AI writer started');
 }
 
-module.exports = { writeArticle, attachCover, startBlogWriter, TOPICS, topicKey, SECTORS, PRODUCT_FACTS };
+module.exports = { writeArticle, attachCover, publishWithCover, fixMissingCovers, startBlogWriter, TOPICS, topicKey, SECTORS, PRODUCT_FACTS };

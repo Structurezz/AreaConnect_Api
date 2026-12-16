@@ -33,6 +33,7 @@ const articleSchema = new mongoose.Schema({
   author:         { type: String, default: 'AreaConnector Editorial' },
   source:         { type: String, enum: ['gemini', 'manual'], default: 'gemini' },
   status:         { type: String, enum: ['published', 'draft'], default: 'published', index: true },
+  awaitingCover:  { type: Boolean, default: false, index: true }, // written, held until it has a cover photo
   publishedAt:    { type: Date, default: Date.now, index: true },
 }, { timestamps: true });
 

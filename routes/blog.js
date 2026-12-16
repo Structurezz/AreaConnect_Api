@@ -49,7 +49,7 @@ router.get('/:slug', async (req, res) => {
 router.post('/generate', authenticate, authorize('super_admin'), async (req, res) => {
   try {
     const a = await writeArticle(req.body?.topic ? [req.body.category || 'Guide', req.body.topic] : undefined);
-    res.status(201).json({ ok: true, slug: a.slug, title: a.title });
+    res.status(201).json({ ok: true, slug: a.slug, title: a.title, status: a.status, heldForCover: a.status !== 'published' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

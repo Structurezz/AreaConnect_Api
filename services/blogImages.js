@@ -129,13 +129,21 @@ async function coverFor({ title, excerpt, sector, usedIds = new Set(), slug }) {
   const query = await imageQuery({ title, excerpt, sector });
   let photo = null;
   const seen = new Set();
-  for (const q of [`${query} Nigeria`, `${query} Africa`, query, ...(SECTOR_FALLBACK[sector] || SECTOR_FALLBACK.estate)]) {
-    const cands = (await search(q)).filter((p) => !usedIds.has(String(p.id)) && !seen.has(p.id) && p.thumb).slice(0, 8);
+  const safe = SECTOR_FALLBACK[sector] || SECTOR_FALLBACK.estate;
+  let firstSafe = null; // last resort: the top unused hit of a safe sector search
+  for (const q of [`${query} Nigeria`, `${query} Africa`, query, ...safe]) {
+    let hits = [];
+    try { hits = await search(q); } catch (err) { console.warn(`[blog] photo search "${q}" failed: ${err.message}`); continue; }
+    const cands = hits.filter((p) => !usedIds.has(String(p.id)) && !seen.has(p.id) && p.thumb).slice(0, 8);
     cands.forEach((c) => seen.add(c.id));
     if (!cands.length) continue;
+    if (!firstSafe && safe.includes(q)) firstSafe = cands[0];
     const i = await pickBest(cands, { title, excerpt, sector });
     if (i >= 0) { photo = cands[i]; break; }
   }
+  // Every article must have a picture: if Gemini turned every candidate down,
+  // use a photo from the safe, on-topic sector searches.
+  if (!photo) photo = firstSafe;
   if (!photo) return null;
 
   const img = await fetchBytes(photo.src);

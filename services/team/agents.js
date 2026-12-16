@@ -435,7 +435,10 @@ async function writeFromPlan(ctx, idea) {
   const pick = idea || plan[0] || null;
   const a = await writeArticle(pick ? [pick.category || 'Guide', pick.title, pick.sector || 'estate'] : undefined);
   if (!idea && pick) await setCfg(PLAN_KEY, plan.slice(1));
-  if (process.env.NETLIFY_BUILD_HOOK) fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' }).catch(() => {});
+  if (a.status !== 'published') {
+    ctx.log('done', `Wrote “${a.title}”, held as a draft until it has a cover photo (retried hourly)`);
+    return { summary: `Wrote “${a.title}”; it goes live once it has a cover photo`, result: { article: String(a._id) } };
+  }
   ctx.log('done', `Published “${a.title}” → ${SITE}/blog/${a.slug}`);
   return { summary: `Published “${a.title}”`, result: { article: String(a._id), url: `${SITE}/blog/${a.slug}` } };
 }
