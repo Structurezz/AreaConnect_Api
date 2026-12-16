@@ -45,7 +45,8 @@ function pickTopic(format, wanted, recent) {
 async function publishNow(row) {
   const pub = P();
   if (!pub.anyPlatform()) return { posted: false, why: 'no Instagram or Facebook connection on the server' };
-  if (await pub.postedToday() >= pub.MAX_PER_DAY) return { posted: false, why: `already ${pub.MAX_PER_DAY} posts today` };
+  const g = await pub.postingGuard();
+  if (!g.ok) return { posted: false, why: g.why };
   const claimed = await SocialPost.findOneAndUpdate({ _id: row._id, status: 'draft' }, { $set: { status: 'posting' } }, { new: true }).select('+image');
   if (!claimed) return { posted: false, why: 'someone already handled it' };
   const res = await pub.publishRow(claimed, 'Ada (AI team)');

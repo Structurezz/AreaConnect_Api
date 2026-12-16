@@ -30,7 +30,18 @@
 //
 // Env vars:
 //   SOCIAL_DAILY_POSTS_ENABLED  "true" to post on the schedule. Default: off.
-//   SOCIAL_POSTS_PER_DAY        5–8. Default 7. The admin's choice (AppConfig) wins.
+//   SOCIAL_POSTS_PER_DAY        2–4. Default 3. The admin's choice (AppConfig) wins.
+//
+// Instagram safety (Meta restricted the account twice, Dec 2026, after 7–8
+// posts a day, a night-time burst of 10 posts minutes apart, and 7 publish
+// attempts against a blocked account). Every post, scheduled, Michael's
+// "Post now" or Ada's, goes through postingGuard():
+//   - at most MAX_PER_DAY (4) posts a Lagos day,
+//   - at least MIN_GAP_HOURS (2) between two posts,
+//   - nothing between 22:30 and 07:00 Lagos,
+//   - an account-level Instagram error (permissions, restricted, spam, rate
+//     limit) pauses ALL posting: 24h, then 48h, 96h… (max 7 days) on each new
+//     strike. No retries while paused; the admin can resume it.
 
 const mongoose = require('mongoose');
 const SocialPost = require('../../models/SocialPost');
@@ -49,20 +60,19 @@ const API_URL = (process.env.PUBLIC_API_URL || 'https://areaconnectapi-productio
 // Every slot a day can have; `pri` decides which stay when there are fewer
 // than 8 a day (1 = always).
 // `kind` is what goes out: picture, Reel or blog (shown in admin).
+// Slots are at least MIN_GAP_HOURS apart in every combination the admin can pick.
 const PLAN = [
   { key: 'feature', time: '07:30', pri: 1, kind: 'picture' },
-  { key: 'tip',     time: '10:00', pri: 7, kind: 'reel' },
-  { key: 'fun',     time: '12:30', pri: 5, kind: 'picture' },
-  { key: 'steps',   time: '14:30', pri: 4, kind: 'reel' },
-  { key: 'sector',  time: '17:00', pri: 6, kind: 'picture' },
-  { key: 'reel',    time: '19:00', pri: 2, kind: 'reel' },
-  { key: 'article', time: '20:30', pri: 3, kind: 'blog' },
-  { key: 'extra',   time: '21:30', pri: 8, kind: 'picture' },
+  { key: 'steps',   time: '12:30', pri: 3, kind: 'reel' },
+  { key: 'reel',    time: '18:30', pri: 2, kind: 'reel' },
+  { key: 'article', time: '21:00', pri: 4, kind: 'blog' },
 ];
-const MIN_PER_DAY = 5;
-const MAX_PER_DAY = 8;
-const clampPerDay = (n) => Math.min(MAX_PER_DAY, Math.max(MIN_PER_DAY, Math.round(Number(n)) || 7));
-let postsPerDay = clampPerDay(process.env.SOCIAL_POSTS_PER_DAY || 7);
+const MIN_PER_DAY = 2;
+const MAX_PER_DAY = 4;
+const MIN_GAP_HOURS = 2;
+const QUIET = { from: '22:30', to: '07:00' }; // Lagos
+const clampPerDay = (n) => Math.min(MAX_PER_DAY, Math.max(MIN_PER_DAY, Math.round(Number(n)) || 3));
+let postsPerDay = clampPerDay(process.env.SOCIAL_POSTS_PER_DAY || 3);
 const SETTINGS_KEY = 'social.postsPerDay';
 const FORMATS = ['feature', 'steps', 'journey', 'sector', 'pricing', 'tip', 'fun', 'article'];
 const PLATFORMS = ['facebook', 'instagram'];
@@ -602,9 +612,11 @@ async function publishInstagram(row) {
       : await ig.publishInstagramPhoto({ imageUrl: ig.publicMediaUrl(row._id, 'jpg'), caption });
     row.instagram = { status: 'posted', caption, postId, postUrl, postedAt: new Date() };
     console.log(`[social] ${row.slotKey} → Instagram ${postUrl}`);
+    clearStrikes().catch(() => {});
   } catch (err) {
     row.instagram = { status: 'failed', caption, error: err.message };
     console.error(`[social] ${row.slotKey} Instagram failed: ${err.message}`);
+    if (isAccountError(err.message)) await pausePosting(err.message).catch(() => {});
   }
   await row.save();
   return row.instagram;
@@ -621,6 +633,7 @@ async function instagramReady() {
   } catch (err) {
     const e = Object.assign(new Error(`Instagram account can't be reached, so nothing was posted (check INSTAGRAM_USER_ID and the token on the server): ${err.message}`), { keepDraft: true });
     igOk = { at: Date.now(), error: e };
+    if (isAccountError(err.message)) await pausePosting(err.message).catch(() => {});
     require('../team/runner').log('ada', 'alert', e.message.slice(0, 400)).catch(() => {});
     throw e;
   }
@@ -651,8 +664,8 @@ async function publishRow(row, by = 'schedule') {
   try {
     const want = platformsFor(row);
     if (!want.length) throw new Error('No platform is set up — add the Instagram (or Facebook) token on the server');
-    const today = await postedToday();
-    if (today >= MAX_PER_DAY) throw new Error(`Already ${today} posts today — the limit is ${MAX_PER_DAY} a day. Post it tomorrow or reschedule it.`);
+    const g = await postingGuard();
+    if (!g.ok) throw Object.assign(new Error(g.why), { keepDraft: true });
     // A draft article slot made before today's article was written moves to
     // the newest one, unless an admin edited the caption.
     const idx = dailySlots().indexOf(row.slotTime);
@@ -762,6 +775,76 @@ async function refreshEngagement({ days = 14 } = {}) {
   return { updated, igUpdated, needsPermission, followers };
 }
 
+
+// ── Posting guard (see the top of the file) ────────────────────────────
+const PAUSE_KEY = 'social.pause';
+const fmtLagos = (d) => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+// Account-level errors: Meta has blocked or limited the account or token.
+// A problem with one picture (bad media, caption too long) is not one.
+const ACCOUNT_ERROR = /does not exist, cannot be loaded|missing permission|not authori[sz]ed|permission|restricted|blocked|suspend|disabled|checkpoint|spam|limit reached|rate limit|too many|try again later|session has (expired|been invalidated)|access token|\(code (4|9|10|17|32|190|200|368|613|80002)\)/i;
+const isAccountError = (msg) => ACCOUNT_ERROR.test(String(msg || ''));
+
+async function getPause() {
+  const AppConfig = require('../../models/AppConfig');
+  return (await AppConfig.findOne({ key: PAUSE_KEY }).lean())?.value || { strikes: 0 };
+}
+
+// Called on an account-level error: stop everything, longer each time.
+async function pausePosting(reason) {
+  const AppConfig = require('../../models/AppConfig');
+  const p = await getPause();
+  if (p.until && new Date(p.until) > new Date()) return p; // already paused
+  const strikes = (p.strikes || 0) + 1;
+  const hours = Math.min(168, 24 * 2 ** (strikes - 1));
+  const value = { until: new Date(Date.now() + hours * 36e5), reason: String(reason).slice(0, 400), strikes, since: new Date() };
+  await AppConfig.updateOne({ key: PAUSE_KEY }, { $set: { value } }, { upsert: true });
+  const msg = `Instagram said no (${String(reason).slice(0, 200)}). ALL posting is paused for ${hours} hours, until ${fmtLagos(value.until)}, so Meta doesn't see us hammering a blocked account. Open the Instagram app and clear any warning, check the token, then resume it in Social posts.`;
+  console.error(`[social] PAUSED: ${msg}`);
+  require('../team/runner').log('ada', 'alert', msg).catch(() => {});
+  return value;
+}
+
+async function resumePosting(by = 'admin') {
+  const AppConfig = require('../../models/AppConfig');
+  const p = await getPause();
+  // Strikes stay, so a quick relapse pauses for longer; a good post clears them.
+  await AppConfig.updateOne({ key: PAUSE_KEY }, { $set: { value: { strikes: p.strikes || 0, resumedBy: by, resumedAt: new Date() } } }, { upsert: true });
+  igOk = { at: 0, error: null };
+}
+
+async function clearStrikes() {
+  const p = await getPause();
+  if (!p.strikes && !p.until) return;
+  if (p.until && new Date(p.until) > new Date()) return;
+  const AppConfig = require('../../models/AppConfig');
+  await AppConfig.updateOne({ key: PAUSE_KEY }, { $set: { value: { strikes: 0 } } }, { upsert: true });
+}
+
+async function lastPostedAt() {
+  const r = await SocialPost.findOne({ $or: [{ status: 'posted' }, { 'instagram.status': 'posted' }] }).sort({ postedAt: -1 }).select('postedAt instagram.postedAt').lean();
+  const r2 = await SocialPost.findOne({ 'instagram.status': 'posted' }).sort({ 'instagram.postedAt': -1 }).select('instagram.postedAt').lean();
+  return [r?.postedAt, r?.instagram?.postedAt, r2?.instagram?.postedAt].filter(Boolean).map((d) => new Date(d)).sort((a, b) => b - a)[0] || null;
+}
+
+// May anything be posted right now? → { ok } or { ok: false, why, until }.
+async function postingGuard(now = new Date()) {
+  const p = await getPause();
+  if (p.until && new Date(p.until) > now) return { ok: false, paused: true, why: `Posting is paused until ${fmtLagos(new Date(p.until))} after Instagram said: ${p.reason}`, until: new Date(p.until) };
+  const t = lagosTime(now);
+  if (t >= QUIET.from || t < QUIET.to) {
+    const until = lagosInstant(lagosDate(t >= QUIET.from ? new Date(+now + 12 * 36e5) : now), QUIET.to);
+    return { ok: false, why: `No posting between ${QUIET.from} and ${QUIET.to} Lagos time (night-time bursts look like a bot to Instagram). It can go out from ${fmtLagos(until)}.`, until };
+  }
+  const today = await postedToday(now);
+  if (today >= MAX_PER_DAY) return { ok: false, why: `Already ${today} posts today, and the limit is ${MAX_PER_DAY} a day to keep Instagram happy. Schedule it for tomorrow.`, until: lagosInstant(lagosDate(new Date(+now + 864e5)), QUIET.to) };
+  const last = await lastPostedAt();
+  if (last && now - last < MIN_GAP_HOURS * 36e5) {
+    const until = new Date(+last + MIN_GAP_HOURS * 36e5);
+    return { ok: false, why: `The last post went out at ${fmtLagos(last)}. Posts must be ${MIN_GAP_HOURS} hours apart, so this can go out from ${fmtLagos(until)}.`, until };
+  }
+  return { ok: true };
+}
+
 // ── Scheduler ───────────────────────────────────────────────────────
 // A one-minute tick: post any slot whose time has come (within 20 minutes,
 // so a restart doesn't miss it), prepare drafts hourly, tidy up nightly.
@@ -775,7 +858,10 @@ async function tick(now = new Date()) {
   ticking = true;
   try {
     const ymd = lagosDate(now);
-    for (const [i, t] of dailySlots().entries()) {
+    // Nothing goes out (and nothing is claimed) while the guard says no; a
+    // slot missed this way is skipped, never posted late in a burst.
+    const guard = await postingGuard(now);
+    for (const [i, t] of guard.ok ? dailySlots().entries() : []) {
       const at = lagosInstant(ymd, t);
       if (now >= at && now - at < 20 * 6e4 && !(await SocialPost.exists({ slotKey: `social:${ymdKey(ymd)}T${t}`, status: { $ne: 'draft' } }))) {
         const res = await runDailySlot(i, t, now).catch((err) => ({ error: err.message }));
@@ -784,7 +870,7 @@ async function tick(now = new Date()) {
     }
     // Other drafts that are due: one-offs (incl. uploads) an admin scheduled,
     // and edited drafts left at a time the plan no longer has.
-    for (;;) {
+    for (let n = 0; n < 1 && (await postingGuard(now)).ok; n++) { // one a tick; the guard spaces the rest
       const due = await SocialPost.findOneAndUpdate(
         {
           status: 'draft', scheduledFor: { $lte: now, $gte: new Date(now - 6 * 36e5) }, renderStatus: 'done',
@@ -835,7 +921,7 @@ function startSocialScheduler() {
 }
 
 module.exports = {
-  PLAN, MIN_PER_DAY, MAX_PER_DAY, getPostsPerDay, setPostsPerDay, loadSettings, postedToday, activePlan,
+  PLAN, MIN_PER_DAY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET, postingGuard, getPause, pausePosting, resumePosting, isAccountError, getPostsPerDay, setPostsPerDay, loadSettings, postedToday, activePlan,
   FORMATS, PLATFORMS, THEMES, LAYOUTS, SIZES, DESIGN_FIELDS, isEnabled, anyPlatform, dailySlots, planSlot, upcomingSlots,
   prepareSlot, prepareUpcoming, composePost, clean, fieldsFrom, renderRow, renderLater, redrawPost, publishRow,
   publishFacebook, publishInstagram, platformsFor, runDailySlot, refreshEngagement, pruneOld, startSocialScheduler,
