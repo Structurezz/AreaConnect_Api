@@ -104,6 +104,18 @@ async function sceneImage(prompt, ratio, cast) {
   return null;
 }
 
+// 1200 px wide, ~120 KB: fast pages, and WhatsApp only shows link-preview
+// images under ~300 KB (Gemini's originals are 600–800 KB).
+async function webJpeg(buf, mime = 'image/jpeg') {
+  try {
+    const out = await require('sharp')(buf).resize({ width: 1200, withoutEnlargement: true }).jpeg({ quality: 80, mozjpeg: true }).toBuffer();
+    return { buf: out, contentType: 'image/jpeg' };
+  } catch (err) {
+    console.warn(`[blog] couldn't compress the photo: ${err.message}`);
+    return { buf, contentType: /png/.test(mime) ? 'image/png' : 'image/jpeg' };
+  }
+}
+
 async function storeImage(buf, contentType, filename, metadata) {
   const db = mongoose.connection?.db;
   if (!db) throw new Error('Database not ready');
@@ -123,8 +135,8 @@ async function modelCover({ title, excerpt, sector = 'estate', category, slug, c
   const prompt = `Editorial photograph for the header of a Nigerian property-tech blog article titled "${title}"${excerpt ? ` (${String(excerpt).slice(0, 240)})` : ''}. Starring ${who.map((k) => MODELS[k].who).join(' and ')} (the person${many ? 's' : ''} in the reference photo${many ? 's, in that order' : ''}); keep the face${many ? 's' : ''}, hair and features exactly as in the reference, only clothes, pose and setting change. ${what || `A realistic, positive scene in Lagos that shows what the article is about.`} Nobody else's face is in the frame: no other people in the background. Modern, well-kept, aspirational Lagos setting. Wide landscape framing with the subject off-centre, 35mm lens, warm natural light, magazine quality, realistic skin and hands. Uniforms and clothes have no badges, lettering or logos; phone and tablet screens show no readable text. No signs, no words, no logos, no watermarks anywhere.`;
   const img = await sceneImage(prompt, '16:9', who);
   if (!img) return null;
-  const contentType = /png/.test(img.mime) ? 'image/png' : 'image/jpeg';
-  const id = await storeImage(img.buf, contentType, `blog-${slug || Date.now()}.${contentType === 'image/png' ? 'png' : 'jpg'}`, { source: 'gemini', cast: who, articleSlug: slug || null });
+  const { buf, contentType } = await webJpeg(img.buf, img.mime);
+  const id = await storeImage(buf, contentType, `blog-${slug || Date.now()}.${contentType === 'image/png' ? 'png' : 'jpg'}`, { source: 'gemini', cast: who, articleSlug: slug || null });
   return { url: `/files/${id}`, alt: String(title || '').slice(0, 200), photographer: '', photographerUrl: '', sourceUrl: '', provider: 'gemini', photoId: `gemini-${id}`, query: what.slice(0, 300), cast: who };
 }
 const SECTOR_HINT = {
@@ -291,4 +303,4 @@ async function coverFor({ title, excerpt, sector, category, usedIds = new Set(),
   };
 }
 
-module.exports = { isConfigured, provider, coverFor, modelCover, imageQuery, MODELS, modelList, parseCast };
+module.exports = { isConfigured, provider, coverFor, modelCover, webJpeg, storeImage, imageQuery, MODELS, modelList, parseCast };
