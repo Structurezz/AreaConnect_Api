@@ -68,54 +68,73 @@ function belongsTo(email, name) {
 
 const realPerson = (n = '') => /^[A-Za-z][A-Za-z.'-]+(\s+[A-Za-z][A-Za-z.'-]+)+$/.test(String(n).trim()) && !/team|management|department|office|unknown|n\/a/i.test(n);
 
-// One run: up to `want` new companies for this channel and area.
-async function findLeads({ channel, area, want = 12, type }) {
+// Does this page really publish this address?
+async function publishedOn(email, url) {
+  if (!/^https?:\/\//i.test(url || '')) return false;
+  const r = await get(url, 10_000);
+  if (!r) return false;
+  return r.html.toLowerCase().replace(/&#64;|&#x40;|\s*\[at\]\s*|\s*\(at\)\s*/g, '@').replace(/\s*\[dot\]\s*|\s*\(dot\)\s*/g, '.').includes(String(email).toLowerCase());
+}
+
+// One run: up to `want` new organisations for this channel and place.
+// channel: { keywords, roles, types, sector?, dirs?, sharedOk? }. With
+// sharedOk (schools, hotels, clinics: the owner reads the info@ inbox), a
+// named head with only the published shared inbox is ready to email too.
+async function findLeads({ channel, area, state = 'Lagos', want = 12, type }) {
   const { GoogleGenerativeAI } = require('@google/generative-ai');
   const known = new Set((await Prospect.distinct('website')).map(domainOf).filter(Boolean));
   const checked = new Set((await AppConfig.findOne({ key: CHECKED_KEY }).lean())?.value || []);
-  const companies = (await Prospect.distinct('company')).slice(-60);
+  const companies = (await Prospect.distinct('company', channel.sector ? { sector: channel.sector } : {})).slice(-80);
+  const place = state && !new RegExp(state, 'i').test(area) ? `${area}, ${state}` : area;
 
   const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({ model: 'gemini-2.5-flash', tools: [{ googleSearch: {} }] });
-  const res = await model.generateContent(`Use Google Search to find ${want + 6} real ${channel.keywords} in ${area}, Lagos, Nigeria. Look at company websites, LinkedIn, Google Maps listings, news and directories (Nigeria Property Centre, PropertyPro, REDAN, IFMA Nigeria, NIESV).
-For each company: its own website, and the named people who run it (${channel.roles.join(', ')}) exactly as published on their site, LinkedIn or in the news. Leave people out rather than guess a name. A person's email only if you saw it published for them.
-Skip these companies, we already have them: ${companies.join(', ')}.
+  const res = await model.generateContent(`Use Google Search to find ${want + 8} real ${channel.keywords} in ${place}, Nigeria. Look at their own websites, LinkedIn, Google Maps listings, news and directories (${channel.dirs || 'Nigeria Property Centre, PropertyPro, REDAN, IFMA Nigeria, NIESV'}).
+Each must have its own website. For each: the website, and the named people who run it (${channel.roles.join(', ')}) exactly as published on their site, LinkedIn or in the news. Leave people out rather than guess a name. A person's email only if you saw it published for them.
+Skip these, we already have them: ${companies.join(', ')}.
 Return ONLY a JSON array: [{"company": "", "website": "https://…", "city": "", "phone": "", "people": [{"name": "", "title": "", "email": ""}]}]`);
   require('./usage').record('gemini-2.5-flash', res, 'search');
-  const rows = (parseJson(res.response.text()) || []).filter((r) => r?.company && r.website).slice(0, want + 6);
+  const rows = (parseJson(res.response.text()) || []).filter((r) => r?.company && r.website).slice(0, want + 8);
 
   const out = [];
   const seenNow = new Set();
-  for (const c of rows) {
-    if (out.length >= want) break;
+  const taken = new Set();
+  const one = async (c) => {
+    if (out.length >= want) return;
     const origin = await realSite(c.website);
     const domain = domainOf(origin);
-    if (!domain || known.has(domain) || checked.has(domain) || seenNow.has(domain) || /linkedin|facebook|instagram|google|propertypro|nigeriapropertycentre|wikipedia/.test(domain)) continue;
+    if (!domain || known.has(domain) || checked.has(domain) || seenNow.has(domain) || /linkedin|facebook|instagram|google|propertypro|nigeriapropertycentre|wikipedia|finelib|vconnect|hotels\.ng|booking\.com|tripadvisor|schoolings/.test(domain)) return;
     seenNow.add(domain);
     const onSite = await siteEmails(origin);
+    checked.add(domain);
     const people = (Array.isArray(c.people) ? c.people : []).filter((p) => realPerson(p?.name));
     const personal = [...new Set([...onSite, ...people.map((p) => String(p.email || '').toLowerCase())])].filter((e) => e.includes('@') && !isGenericEmail(e));
     const shared = onSite.find((e) => isGenericEmail(e) && e.endsWith(domain)) || onSite.find(isGenericEmail);
-    const base = { company: String(c.company).slice(0, 150), website: origin, city: String(c.city || area).slice(0, 80) || area, state: 'Lagos', phone: /0000\s*000|1234\s*567/.test(c.phone || '') ? '' : String(c.phone || '').slice(0, 40), type, status: 'new' };
+    const base = { company: String(c.company).slice(0, 150), website: origin, city: String(c.city || area).slice(0, 80) || area, state, sector: channel.sector || 'estate', phone: /0000\s*000|1234\s*567/.test(c.phone || '') ? '' : String(c.phone || '').slice(0, 40), type, status: 'new' };
+    const free = async (e) => !taken.has(e) && !(await Prospect.exists({ email: e })) && (taken.add(e), true);
 
     let matched = 0;
     for (const p of people.slice(0, 3)) {
       const own = personal.find((e) => belongsTo(e, p.name));
       // Gemini's email for a person counts only if the site shows it.
-      if (own && onSite.includes(own) && await canReceive(own) && !(await Prospect.exists({ email: own }))) {
-        out.push({ ...base, name: p.name.trim(), title: String(p.title || '').slice(0, 100), email: own, notes: `Own email published on ${origin}. Found by Tunde (${channel.keywords}, ${area})` });
+      if (own && onSite.includes(own) && await canReceive(own) && await free(own)) {
+        out.push({ ...base, name: p.name.trim(), title: String(p.title || '').slice(0, 100), email: own, notes: `Own email published on ${origin}. Found by ${channel.by || 'Tunde'} (${channel.keywords}, ${place})` });
         matched++;
       }
     }
-    // A named leader with only the shared inbox: saved for the direct-emails lookup.
-    if (!matched && people[0] && shared && !(await Prospect.exists({ email: shared }))) {
-      out.push({ ...base, name: people[0].name.trim(), title: String(people[0].title || '').slice(0, 100), email: shared, notes: `Only a shared inbox so far (${shared}); own address to be found. Found by Tunde (${channel.keywords}, ${area})` });
+    // A named head with only the shared inbox: ready for small organisations
+    // (sharedOk), else saved for the direct-emails lookup.
+    if (!matched && people[0] && shared && await canReceive(shared) && await free(shared)) {
+      out.push({ ...base, name: people[0].name.trim(), title: String(people[0].title || '').slice(0, 100), email: shared, notes: `${channel.sharedOk ? 'Published inbox the head reads' : 'Only a shared inbox so far; own address to be found'} (${shared}). Found by ${channel.by || 'Tunde'} (${channel.keywords}, ${place})` });
     }
-    checked.add(domain);
-  }
-  if (out.length) await Prospect.insertMany(out, { ordered: false }).catch(() => {});
-  await AppConfig.updateOne({ key: CHECKED_KEY }, { $set: { value: [...checked].slice(-2000) } }, { upsert: true });
-  const ready = out.filter((p) => !isGenericEmail(p.email));
-  return { added: out.length, ready: ready.length, companies: rows.length, data: out };
+  };
+  // Four sites at a time.
+  let i = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => { while (i < rows.length) await one(rows[i++]).catch(() => {}); }));
+  const saved = out.slice(0, want);
+  if (saved.length) await Prospect.insertMany(saved, { ordered: false }).catch(() => {});
+  await AppConfig.updateOne({ key: CHECKED_KEY }, { $set: { value: [...checked].slice(-5000) } }, { upsert: true });
+  const ready = saved.filter((p) => !isGenericEmail(p.email) || channel.sharedOk);
+  return { added: saved.length, ready: ready.length, companies: rows.length, data: saved };
 }
 
-module.exports = { findLeads, siteEmails, belongsTo, domainOf };
+module.exports = { findLeads, siteEmails, belongsTo, domainOf, publishedOn };

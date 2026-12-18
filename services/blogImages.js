@@ -11,8 +11,122 @@ const mongoose = require('mongoose');
 const { GridFSBucket } = require('mongodb');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 
+const fs = require('fs');
+const path = require('path');
+
 const provider = () => (process.env.PIXABAY_API_KEY ? 'pixabay' : process.env.PEXELS_API_KEY ? 'pexels' : null);
-const isConfigured = () => !!provider();
+const isConfigured = () => !!process.env.GEMINI_API_KEY || !!provider();
+
+// ── Our signature models ─────────────────────────────────────────────
+// Our own Nigerian cast (assets/models/*.jpg): the only faces on the blog,
+// so readers get to know them, like Brit Books' cast. At least three per
+// site type we serve, each with a real job there. Each photo is made by
+// Gemini from the model's reference portrait, so the face stays the same.
+// Gemini picks who suits the article and the scene; stock photos are only
+// the fallback when Gemini can't make one. To add a model: a square studio
+// headshot in assets/models/<key>.jpg (+ thumbs/<key>.jpg) and a line here.
+const MODEL_DIR = path.join(__dirname, '..', 'assets', 'models');
+const MODELS = {
+  // Estates
+  tolu: { name: 'Tolu', sectors: ['estate', 'industrial'], role: 'estate / facility manager', who: 'Tolu, a Nigerian woman aged 34 with dark brown skin, natural black hair in a neat low bun and small gold stud earrings' },
+  emeka: { name: 'Emeka', sectors: ['estate'], role: 'residents\' association chairman, landlord or property developer', who: 'Emeka, a Nigerian man aged 46 with dark skin, short low-cut hair greying slightly at the temples and a neatly trimmed beard' },
+  musa: { name: 'Musa', sectors: ['estate', 'industrial', 'hospital'], role: 'head of security / chief security officer', who: 'Musa, a Nigerian man aged 38 with dark skin, a lean face, short cropped hair and a clean-shaven face' },
+  ibrahim: { name: 'Ibrahim', sectors: ['estate', 'school', 'hotel'], role: 'gate security guard / gateman', who: 'Ibrahim, a Nigerian man aged 29 with dark skin, short cropped hair and a thin moustache' },
+  amaka: { name: 'Amaka', sectors: ['estate', 'hotel'], role: 'young resident or tenant, working professional', who: 'Amaka, a Nigerian woman aged 27 with medium-brown skin and long black box braids' },
+  chioma: { name: 'Chioma', sectors: ['estate', 'school'], role: 'resident mother / parent', who: 'Chioma, a Nigerian woman aged 38 with medium-dark skin and shoulder-length relaxed black hair' },
+  // Schools
+  bisi: { name: 'Bisi', sectors: ['school'], role: 'school principal / head teacher', who: 'Bisi, a Nigerian woman aged 52 with dark skin, short neatly styled black hair and slim rimless glasses' },
+  femi: { name: 'Femi', sectors: ['school', 'university'], role: 'teacher', who: 'Femi, a Nigerian man aged 33 with dark brown skin, a short neat haircut and thin-framed glasses' },
+  halima: { name: 'Halima', sectors: ['school', 'hospital'], role: 'school bursar / administrator', who: 'Halima, a Nigerian woman aged 40 with brown skin, wearing a simple coloured hijab' },
+  // Universities
+  zainab: { name: 'Zainab', sectors: ['university'], role: 'university student', who: 'Zainab, a Nigerian woman aged 21 with light-brown skin and a short natural afro' },
+  obinna: { name: 'Obinna', sectors: ['university', 'school'], role: 'campus chief security officer / registrar', who: 'Obinna, a Nigerian man aged 44 with dark skin, a bald head and a full short beard' },
+  ekaette: { name: 'Ekaette', sectors: ['university'], role: 'lecturer / hall warden', who: 'Ekaette, a Nigerian woman aged 39 with dark skin and natural hair in neat cornrows swept back' },
+  // Hotels
+  dayo: { name: 'Dayo', sectors: ['hotel', 'estate'], role: 'hotel front-office manager, tech-savvy resident', who: 'Dayo, a Nigerian man aged 30 with brown skin, short twists and a light beard' },
+  ifeoma: { name: 'Ifeoma', sectors: ['hotel'], role: 'hotel receptionist / guest relations', who: 'Ifeoma, a Nigerian woman aged 26 with medium-brown skin and a sleek straight black bob' },
+  segun: { name: 'Segun', sectors: ['hotel', 'estate'], role: 'hotel general manager / business owner', who: 'Segun, a Nigerian man aged 50 with dark skin, short grey-flecked hair and a clean-shaven face' },
+  // Hospitals
+  kunle: { name: 'Kunle', sectors: ['hospital'], role: 'doctor', who: 'Kunle, a Nigerian man aged 41 with dark brown skin, short black hair and a neat moustache and goatee' },
+  blessing: { name: 'Blessing', sectors: ['hospital'], role: 'nurse', who: 'Blessing, a Nigerian woman aged 31 with dark skin and black hair pulled back into a neat bun' },
+  yetunde: { name: 'Yetunde', sectors: ['hospital'], role: 'hospital administrator', who: 'Yetunde, a Nigerian woman aged 47 with brown skin, short tapered natural hair and small pearl earrings' },
+  // Industrial and offices
+  garba: { name: 'Garba', sectors: ['industrial'], role: 'factory floor supervisor / safety officer', who: 'Garba, a Nigerian man aged 43 with dark skin, a broad face, short hair and a short greying beard' },
+  nneka: { name: 'Nneka', sectors: ['industrial'], role: 'HR / operations manager', who: 'Nneka, a Nigerian woman aged 36 with dark brown skin and long black braids tied up in a high bun' },
+  osaze: { name: 'Osaze', sectors: ['industrial'], role: 'warehouse / logistics worker', who: 'Osaze, a Nigerian man aged 27 with dark skin, a low fade haircut and a clean-shaven face' },
+};
+// Fallback casting when Gemini doesn't choose: someone from the sector,
+// for estates by the article's subject.
+const BY_CATEGORY = { Security: ['musa', 'ibrahim'], Payments: ['tolu', 'emeka', 'amaka'], Community: ['amaka', 'chioma', 'emeka'], Management: ['tolu', 'emeka'], Guide: ['tolu', 'emeka', 'amaka', 'dayo'], Product: ['amaka', 'dayo', 'chioma'] };
+const castFor = ({ sector, category }) => {
+  const pool = sector && sector !== 'estate' && sector !== 'all' ? Object.keys(MODELS).filter((k) => MODELS[k].sectors[0] === sector) : (BY_CATEGORY[category] || BY_CATEGORY.Guide);
+  return [pool[Math.floor(Math.random() * pool.length)]];
+};
+const parseCast = (v) => { const l = (Array.isArray(v) ? v : String(v ?? '').split(/[,&+ ]+/)).map((k) => String(k).trim().toLowerCase()).filter((k) => MODELS[k]); return l.length ? [...new Set(l)].slice(0, 2) : null; };
+const portrait = (k) => fs.readFileSync(path.join(MODEL_DIR, `${k}.jpg`));
+const modelList = () => Object.entries(MODELS).map(([k, m]) => ({ key: k, name: m.name, role: m.role, sectors: m.sectors, thumb: `data:image/jpeg;base64,${fs.readFileSync(path.join(MODEL_DIR, 'thumbs', `${k}.jpg`)).toString('base64')}` }));
+
+// Gemini casts the article: who suits it and what they're doing.
+async function castScene({ title, excerpt, sector = 'estate', category }) {
+  const fallback = { cast: castFor({ sector, category }), scene: '' };
+  if (!process.env.GEMINI_API_KEY) return fallback;
+  try {
+    const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({ model: process.env.BLOG_MODEL || 'gemini-2.5-flash', generationConfig: { responseMimeType: 'application/json', temperature: 0.7 } });
+    const res = await model.generateContent(`You art-direct the header photo for an AreaConnector blog article (software for Nigerian estates, schools, hotels, hospitals and workplaces: gate passes, security, dues payments, community).
+Title: "${title}"
+Summary: "${excerpt || ''}"
+Sector: ${sector}
+Our models (the only people allowed in our photos), with the sites they appear at:
+${Object.entries(MODELS).map(([k, m]) => `- ${k}: ${m.name}, ${m.role} (${m.sectors.join(', ')})`).join('\n')}
+Pick 1 model (2 only if the article is about two people dealing with each other, e.g. a guard and a resident) whose job fits the article's reader or subject and who belongs to its sector (${sector}), and describe ONE realistic, positive scene in Lagos that shows what the article is about: what they wear, what they're doing, where (a gatehouse, estate office, residential street in Lekki/Ikoyi/Magodo, school entrance, hotel lobby, hospital corridor, a living room…). One or two sentences, no names of real places' businesses, nothing negative (no crime, no poverty).
+Return ONLY JSON: {"cast": [string], "scene": string}`);
+    require('./team/usage').record(process.env.BLOG_MODEL || 'gemini-2.5-flash', res, 'articles');
+    const j = JSON.parse(res.response.text().trim().replace(/^```json\s*|```$/g, ''));
+    return { cast: parseCast(j.cast) || fallback.cast, scene: String(j.scene || '').slice(0, 500) };
+  } catch { return fallback; }
+}
+
+const SCENE_MODELS = ['gemini-3.1-flash-image', 'gemini-2.5-flash-image'];
+async function sceneImage(prompt, ratio, cast) {
+  const refs = cast.map((k) => ({ inlineData: { mimeType: 'image/jpeg', data: portrait(k).toString('base64') } }));
+  for (const model of SCENE_MODELS) {
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(120_000),
+        body: JSON.stringify({ contents: [{ parts: [...refs, { text: prompt }] }], generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: ratio } } }),
+      });
+      const j = await r.json();
+      const part = j?.candidates?.[0]?.content?.parts?.find((x) => x.inlineData?.data);
+      if (part) { require('./team/usage').record(model, j, 'articles'); return { buf: Buffer.from(part.inlineData.data, 'base64'), mime: part.inlineData.mimeType || 'image/png' }; }
+      console.warn(`[blog] ${model} made no image: ${JSON.stringify(j?.error || j?.candidates?.[0]?.finishReason || '').slice(0, 160)}`);
+    } catch (err) { console.warn(`[blog] ${model} failed: ${err.message}`); }
+  }
+  return null;
+}
+
+async function storeImage(buf, contentType, filename, metadata) {
+  const db = mongoose.connection?.db;
+  if (!db) throw new Error('Database not ready');
+  const up = new GridFSBucket(db, { bucketName: 'uploads' }).openUploadStream(filename, { contentType, metadata: { ...metadata, size: buf.length } });
+  await new Promise((resolve, reject) => { up.once('error', reject); up.once('finish', resolve); up.end(buf); });
+  return up.id.toString();
+}
+
+/** A header photo starring our models, made for this article.
+ *  `cast` forces the model(s); `scene` forces what they're doing. */
+async function modelCover({ title, excerpt, sector = 'estate', category, slug, cast, scene }) {
+  if (!process.env.GEMINI_API_KEY) return null;
+  const picked = await castScene({ title, excerpt, sector, category });
+  const who = parseCast(cast) || picked.cast;
+  const what = String(scene || '').trim() || picked.scene;
+  const many = who.length > 1;
+  const prompt = `Editorial photograph for the header of a Nigerian property-tech blog article titled "${title}"${excerpt ? ` (${String(excerpt).slice(0, 240)})` : ''}. Starring ${who.map((k) => MODELS[k].who).join(' and ')} (the person${many ? 's' : ''} in the reference photo${many ? 's, in that order' : ''}); keep the face${many ? 's' : ''}, hair and features exactly as in the reference, only clothes, pose and setting change. ${what || `A realistic, positive scene in Lagos that shows what the article is about.`} Nobody else's face is in the frame: no other people in the background. Modern, well-kept, aspirational Lagos setting. Wide landscape framing with the subject off-centre, 35mm lens, warm natural light, magazine quality, realistic skin and hands. Uniforms and clothes have no badges, lettering or logos; phone and tablet screens show no readable text. No signs, no words, no logos, no watermarks anywhere.`;
+  const img = await sceneImage(prompt, '16:9', who);
+  if (!img) return null;
+  const contentType = /png/.test(img.mime) ? 'image/png' : 'image/jpeg';
+  const id = await storeImage(img.buf, contentType, `blog-${slug || Date.now()}.${contentType === 'image/png' ? 'png' : 'jpg'}`, { source: 'gemini', cast: who, articleSlug: slug || null });
+  return { url: `/files/${id}`, alt: String(title || '').slice(0, 200), photographer: '', photographerUrl: '', sourceUrl: '', provider: 'gemini', photoId: `gemini-${id}`, query: what.slice(0, 300), cast: who };
+}
 const SECTOR_HINT = {
   estate: 'gated residential estate', university: 'university campus', school: 'school',
   hotel: 'hotel', industrial: 'factory or office', hospital: 'hospital',
@@ -124,8 +238,10 @@ Return ONLY JSON: {"best": number (photo number) or -1 if none fit}`;
  * Nigerian / African results, and stores it in GridFS.
  * Returns { url, alt, photographer, photographerUrl, sourceUrl, provider, photoId, query } or null.
  */
-async function coverFor({ title, excerpt, sector, usedIds = new Set(), slug }) {
-  if (!isConfigured()) return null;
+async function coverFor({ title, excerpt, sector, category, usedIds = new Set(), slug }) {
+  const made = await modelCover({ title, excerpt, sector, category, slug }).catch((err) => { console.warn(`[blog] model photo failed: ${err.message}`); return null; });
+  if (made) return made;
+  if (!provider()) return null;
   const query = await imageQuery({ title, excerpt, sector });
   let photo = null;
   const seen = new Set();
@@ -175,4 +291,4 @@ async function coverFor({ title, excerpt, sector, usedIds = new Set(), slug }) {
   };
 }
 
-module.exports = { isConfigured, provider, coverFor, imageQuery };
+module.exports = { isConfigured, provider, coverFor, modelCover, imageQuery, MODELS, modelList, parseCast };

@@ -235,11 +235,30 @@ async function onPage(email, url) {
 // People already sitting in a batch that waits for Michael (e.g. held by Funmi).
 const waitingIds = async (job) => new Set((await AgentTask.find({ agent: 'tunde', job, status: 'needs_approval' }).select('input').lean())
   .flatMap((t) => (t.input?.prospects || t.input?.emails || []).map((e) => String(e.id))));
-const PITCH_CAP = () => Number(process.env.TEAM_DAILY_PITCH_CAP || 25);
+// How many new prospects Tunde may pitch a day. Ramps up as sending stays
+// clean (half again on the best of the last 3 days, 40 to start, up to 150;
+// TEAM_DAILY_PITCH_CAP raises or lowers the ceiling), and drops to 30 while
+// more than 5% of the last week's pitches bounced, to protect the domain.
+async function pitchCap(now = new Date()) {
+  const ceiling = Number(process.env.TEAM_DAILY_PITCH_CAP) > 25 ? Number(process.env.TEAM_DAILY_PITCH_CAP) : 150;
+  const week = await Prospect.find({ emailSentAt: { $gte: new Date(+now - 7 * DAY) } }).select('emailSentAt emailStatus').lean();
+  const bounced = week.filter((p) => ['bounced', 'undeliverable'].includes(p.emailStatus)).length;
+  if (week.length >= 20 && bounced / week.length > 0.05) return { cap: 30, why: `${bounced} of ${week.length} pitches bounced this week` };
+  const perDay = [1, 2, 3].map((d) => week.filter((p) => +now - p.emailSentAt < d * DAY && +now - p.emailSentAt >= (d - 1) * DAY).length);
+  return { cap: Math.min(ceiling, Math.max(40, Math.round(Math.max(...perDay) * 1.5))), why: '' };
+}
+// Sites in the cities we sell in now (Lagos first, then Abuja, Port Harcourt, Ibadan).
+const TARGET_RE = /lagos|abuja|fct|federal capital|port harcourt|rivers|ibadan|oyo/i;
+const inTarget = (p) => TARGET_RE.test(p.state || '') || TARGET_RE.test(p.city || '') || LAGOS_RE.test(p.city || '') || /maitama|wuse|gwarinpa|asokoro|lugbe|jabi|trans-amadi|rumuola|bodija|jericho/i.test(p.city || '');
+// Small organisations whose head reads the published inbox: a shared address is fine.
+const SHARED_OK = new Set(['school', 'hotel', 'hospital']);
+// Anyone else's shared inbox once Sade/Tunde looked for their own address
+// and found none (directLookupAt): published, so it doesn't bounce.
+const pitchable = (p) => !isGenericEmail(p.email) || SHARED_OK.has(p.type) || Boolean(p.directLookupAt);
 const tunde = {
   key: 'tunde', name: 'Tunde', role: 'Sales lead', color: '#f59e0b',
   expertise: `How you work: you sell like a top Nigerian B2B closer. You go after people who control many sites (facility management firms, security companies, developers at handover, residents' association chairs), because one yes there is 10–30 estates. You lead with their pain (unknown visitors, gatemen with paper logbooks, unpaid service charges, residents complaining in WhatsApp groups) in their words, not our features. You personalise every touch with something real about their company or estate, keep emails short with one easy ask, and follow up with value, not 'just checking in'. You know Nigerian buyers trust referrals and people they've met, so you look for warm paths (mutual estates, associations, NIESV, IFMA Nigeria) and suggest WhatsApp or a call when email goes quiet. You track what gets replies and change the message when it doesn't. Shared inboxes (info@) are a waste: you find the decision-maker.`,
-  mission: 'Finds Lagos facility managers, security companies, developers and residents\' association chairs, emails them, follows up, and briefs you before every demo.',
+  mission: 'Runs the sales office: emails the fresh leads Sade finds every day (estates, schools, universities, hotels, hospitals, industrial sites; Lagos first, then Abuja, Port Harcourt and Ibadan), follows up, finds decision-makers\' own addresses, and briefs you before every demo.',
   autopilotable: true,
   jobs: [
     {
@@ -275,8 +294,8 @@ const tunde = {
       // each outreach run Tunde looks for the decision-maker's own address.
       key: 'direct-emails', title: 'Find decision-makers\' own email addresses', at: ['09:50', '14:50', '19:50'], assignable: true, inputs: 'none',
       async run(ctx) {
-        const todo = (await Prospect.find({ status: 'new', emailSentAt: null, directLookupAt: null, type: { $ne: 'government' } }).sort({ createdAt: 1 }).limit(300).lean())
-          .filter((p) => isGenericEmail(p.email) && realName(p.name)).slice(0, 8);
+        const todo = (await Prospect.find({ status: 'new', emailSentAt: null, directLookupAt: null, type: { $ne: 'government' } }).sort({ createdAt: -1 }).limit(300).lean())
+          .filter((p) => isGenericEmail(p.email) && realName(p.name) && !SHARED_OK.has(p.type)).slice(0, 10);
         if (!todo.length) return { summary: 'Every prospect waiting for a pitch has their own email address' };
         // Cheapest and surest first: their own website's pages.
         const LF = require('./leadFinder');
@@ -336,25 +355,28 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
       },
     },
     {
-      key: 'outreach', title: 'Email new prospects', at: ['10:40', '15:40', '20:40'],
+      key: 'outreach', title: 'Email new prospects', at: ['08:40', '10:40', '12:40', '14:40', '16:40', '18:40'],
       async run(ctx) {
         const sentToday = await Prospect.countDocuments({ emailSentAt: { $gte: new Date(+ctx.now - DAY) } });
-        const room = Math.max(0, PITCH_CAP() - sentToday);
-        if (!room) return { summary: `Already emailed ${sentToday} prospects in 24 h (daily cap ${PITCH_CAP()})` };
+        const { cap, why: capWhy } = await pitchCap(ctx.now);
+        // Spread over the day's six runs.
+        const room = Math.min(Math.max(0, cap - sentToday), Math.ceil(cap / 4));
+        if (!room) return { summary: `Already emailed ${sentToday} prospects in 24 h (today's cap ${cap}${capWhy ? `: ${capWhy}` : ''})` };
         // On autopilot a waiting batch never blocks new emails (the runner sends it).
         const pending = !ctx.settings.autopilot?.tunde && await AgentTask.exists({ agent: 'tunde', job: 'outreach', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'An outreach batch is still waiting for your approval' };
         const held = await waitingIds('outreach');
-        // Lagos first (the plan), then everyone else; never government.
-        const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' }, ...reachableQuery }).sort({ createdAt: 1 }).limit(room + 60).lean()).filter((p) => realName(p.name) && !isGenericEmail(p.email) && !held.has(String(p._id)));
-        const isLagos = (p) => /lagos/i.test(p.state || '') || /lagos|lekki|ajah|ikoyi|victoria island|ikeja|magodo|gbagada|surulere|yaba/i.test(p.city || '');
+        // Newest first (fresh leads from Sade), Lagos ahead of the other
+        // target cities; never government.
+        const fresh = (await Prospect.find({ status: 'new', emailSentAt: null, type: { $ne: 'government' }, ...reachableQuery }).sort({ createdAt: -1 }).limit(room * 3 + 80).lean())
+          .filter((p) => realName(p.name) && pitchable(p) && !held.has(String(p._id)) && inTarget(p))
+          .sort((a, b) => Number(/lagos/i.test(b.state || '') || LAGOS_RE.test(b.city || '')) - Number(/lagos/i.test(a.state || '') || LAGOS_RE.test(a.city || '')));
         // Only addresses that can receive mail (dead domains are marked and skipped).
-        // Lagos only (the plan; 62% of pitches went outside Lagos in Nov–Dec for nothing).
-        const list = (await reachable(fresh.filter(isLagos).slice(0, room + 20))).slice(0, room);
-        if (!list.length) return { summary: 'No new Lagos prospects with a personal address to email; the next search will find more' };
+        const list = (await reachable(fresh.slice(0, room + 30))).slice(0, room);
+        if (!list.length) return { summary: 'No new prospects with an address we can email; Sade\'s next sweep will find more' };
         return {
           summary: `Ready to email ${list.length} new prospect${list.length === 1 ? '' : 's'} the AreaConnector pitch`,
-          approval: { prospects: list.map((p) => ({ id: String(p._id), name: p.name, company: p.company, email: p.email, city: p.city })) },
+          approval: { prospects: list.map((p) => ({ id: String(p._id), name: p.name, company: p.company, email: p.email, city: p.city, sector: p.sector || 'estate', ...(isGenericEmail(p.email) ? { sharedOk: true } : {}) })) },
         };
       },
       async approve(ctx, task) {
@@ -378,14 +400,14 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
       },
     },
     {
-      key: 'follow-up', title: 'Follow up with prospects who went quiet', at: ['11:15'],
+      key: 'follow-up', title: 'Follow up with prospects who went quiet', at: ['11:15', '16:15'],
       async run(ctx) {
         // On autopilot a waiting batch never blocks new emails (the runner sends it).
         const pending = !ctx.settings.autopilot?.tunde && await AgentTask.exists({ agent: 'tunde', job: 'follow-up', status: 'needs_approval', 'input.qa.heldBatch': { $ne: true } });
         if (pending) return { summary: 'Yesterday\'s follow-ups are still waiting for your approval' };
         const held = await waitingIds('follow-up');
-        const due = (await reachable((await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null, type: { $ne: 'government' }, ...reachableQuery }).sort({ emailSentAt: 1 }).limit(80).lean())
-          .filter((p) => !held.has(String(p._id)) && !isGenericEmail(p.email) && (/lagos/i.test(p.state || '') || LAGOS_RE.test(p.city || ''))))).slice(0, 10);
+        const due = (await reachable((await Prospect.find({ status: 'contacted', emailSentAt: { $lte: new Date(+ctx.now - 6 * DAY) }, followedUpAt: null, type: { $ne: 'government' }, ...reachableQuery }).sort({ emailSentAt: 1 }).limit(200).lean())
+          .filter((p) => !held.has(String(p._id)) && pitchable(p) && inTarget(p)))).slice(0, 30);
         if (!due.length) return { summary: 'No one is due a follow-up today' };
         let emails;
         if (isAiConfigured()) {
@@ -396,7 +418,7 @@ You are Tunde, AreaConnector's sales lead. ${tunde.expertise}
 You are writing short follow-up emails (signed off later as Michael Orizu, the founder) to people who got our pitch email about a week ago and didn't reply. Each email: 60–100 words, warm and human, Nigerian business English, one specific reason AreaConnector helps THEIR kind of organisation, and one easy ask (a 15-minute demo at ${SITE}/contact or starting the free trial). No pressure, no fake urgency, no invented facts. No sign-off (it's added).
 
 People:
-${due.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company} (${p.type}, ${p.city || 'Nigeria'})`).join('\n')}
+${due.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company} (${p.type}, ${p.sector || 'estate'} sector, ${p.city || 'Nigeria'})`).join('\n')}
 
 Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.8, smart: true, timeoutMs: 120_000 }).catch(() => null);
         }
@@ -404,7 +426,7 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
           const ai = Array.isArray(emails) ? emails.find((e) => e.n === i + 1) : null;
           const first = p.name.split(' ')[0];
           return {
-            id: String(p._id), name: p.name, company: p.company, email: p.email,
+            id: String(p._id), name: p.name, company: p.company, email: p.email, ...(isGenericEmail(p.email) ? { sharedOk: true } : {}),
             subject: ai?.subject || `Quick follow-up, ${first}`,
             text: unsign(ai?.text) || `Hi ${first},\n\nI wrote last week about AreaConnector, the app that handles visitor passes, gate security and dues collection for sites like ${p.company}. I know inboxes get busy, so I'll keep this short.\n\nWould a 15-minute demo be useful? You can pick a time at ${SITE}/contact, or start the 14-day free trial yourself at ${SITE}.`,
           };
@@ -534,6 +556,30 @@ Return ONLY JSON: [{"title": string (sentence case, contains the search phrase),
         // Queue empty: plan now rather than lose this hour.
         if (!(await getCfg(PLAN_KEY, [])).length && isAiConfigured()) await kemi.jobs.find((j) => j.key === 'seo-plan').run(ctx).catch(() => null);
         return writeFromPlan(ctx);
+      },
+    },
+    {
+      // Every article's header photo stars our own models (blogImages.js
+      // MODELS), cast to suit the article. Older stock photos are replaced a
+      // few at a time until none are left; new articles get one when written.
+      key: 'model-photos', title: 'Give articles photos with our models', every: 30,
+      async run() {
+        const { refreshPhotos } = require('../blogWriter');
+        const r = await refreshPhotos({ limit: 6 });
+        if (!r.done.length && !r.failed.length) return { summary: 'Every article has a photo with our models' };
+        return { summary: `New photos with our models on ${r.done.length} article${r.done.length === 1 ? '' : 's'}${r.done.length ? ` (${r.done.map((d) => d.cast.join(' & ')).join(', ')})` : ''}${r.failed.length ? `; ${r.failed.length} couldn't be made, retried next run` : ''}; ${r.left} still on stock photos`, result: r };
+      },
+    },
+    {
+      key: 'redo-photo', title: 'Redo an article\'s photo (a chosen model or scene)', assignable: true,
+      inputs: `article (its title or slug), cast (optional: ${Object.keys(require('../blogImages').MODELS).join('|')}, up to two), scene (optional: what they're doing and where)`,
+      async run(ctx, input = {}) {
+        if (!input.article) return { summary: 'Which article? Give its title or slug' };
+        const { refreshPhotos } = require('../blogWriter');
+        const r = await refreshPhotos({ article: input.article, cast: input.cast, scene: input.scene });
+        if (!r.done.length) return { summary: r.failed.length ? `Couldn't make a new photo for “${r.failed[0]}” this time` : `No article matches “${input.article}”` };
+        ctx.log('done', `New photo for “${r.done[0].title}” with ${r.done[0].cast.join(' & ')} → ${SITE}${r.done[0].url}`);
+        return { summary: `New photo for “${r.done[0].title}” with ${r.done[0].cast.join(' & ')}`, result: r };
       },
     },
   ],
@@ -796,6 +842,46 @@ Return ONLY JSON: {"agents": {"<key>": {"grade": "A"|"B"|"C"|"D"|"E", "note": st
       },
     },
     {
+      // The team runs itself around the clock: every 3 hours Bayo checks the
+      // week's milestones against the live numbers, re-sets any that are hit
+      // or no longer make sense (without waiting for Monday or for Michael),
+      // and hands out the next moves. At night (21:00–07:00 Lagos) only work
+      // that doesn't email or post: research, leads, articles, plans.
+      key: 'run-company', title: 'Run the company: milestones and the next moves', every: 180,
+      async run(ctx) {
+        if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        const ms = await getCfg('team.milestones', null);
+        const h = new Date(+ctx.now + 36e5).getUTCHours();
+        const night = h >= 21 || h < 7;
+        const open = await AgentTask.find({ status: { $in: ['queued', 'running', 'needs_approval'] }, source: { $ne: 'schedule' } }).sort({ createdAt: -1 }).limit(30).select('agent title status').lean();
+        const r = await think(`${COMPANY}
+
+You are Bayo, head of growth and the team's boss. ${bayo.expertise}
+Nobody is going to push you: Michael expects the team to run the company towards a billion-dollar business on its own, day and night. It's ${String(h).padStart(2, '0')}:00 in Lagos${night ? ' (night: hand out only work that doesn\'t email or post anyone: lead research, articles, plans, analysis)' : ''}.
+Live numbers:
+${M.brief(await ctx.metrics())}
+This week's milestones (week of ${ms?.week || 'not set'}): ${JSON.stringify(ms?.items || [])}
+Work already open (never duplicate it): ${open.map((t) => `${byKey[t.agent]?.name}: ${t.title} [${t.status}]`).join(' | ') || 'none'}
+What the team did lately:
+${await teamWork('')}
+
+1. For each milestone, judge from the real numbers: on track, behind, or hit. If one is hit, or plainly can't work as set, replace it with a better one now (same shape, real baseline, one owner). Keep 3–5.
+2. Pick 0–3 moves that most move the milestones in the next 3 hours, only from these jobs, never a repeat of open work:
+${assignableList()}
+Return ONLY JSON: {"milestones": [{"title": string, "metric": string, "baseline": string, "target": string, "owner": string, "status": "on track"|"behind"|"hit"}], "changed": string (what you changed in the milestones and why, or ""), "actions": [{"agent": string, "job": string, "title": string, "input": object}], "say": string (one plain line)}`, { temperature: 0.4, smart: true, timeoutMs: 120_000 }).catch(() => null);
+        if (!r) return { summary: 'Couldn\'t review the company this time' };
+        const items = (Array.isArray(r.milestones) ? r.milestones : []).filter((m) => m?.title && byKey[m.owner]).slice(0, 5)
+          .map((m) => ({ title: String(m.title).slice(0, 160), metric: String(m.metric || '').slice(0, 120), baseline: String(m.baseline || '').slice(0, 60), target: String(m.target || '').slice(0, 60), owner: m.owner, status: ['on track', 'behind', 'hit'].includes(m.status) ? m.status : 'on track' }));
+        if (items.length >= 3) await setCfg('team.milestones', { ...(ms || {}), week: ms?.week || weekOf(ctx.now), items, at: ms?.at || ctx.now, updatedAt: ctx.now });
+        const changed = vet(r.changed);
+        if (changed) ctx.log('insight', `Bayo reset the milestones: ${changed}`.slice(0, 600));
+        const NIGHT_OFF = new Set(['send-emails', 'social-post', 'trend-post', 'posting-rules']);
+        const made = await handoffs(ctx, settle((r.actions || []).filter((x) => !(night && NIGHT_OFF.has(x?.job))), 0, 3), 'bayo');
+        const say = vet(r.say);
+        return { summary: `${say || 'Reviewed the milestones'}${changed ? ` · milestones: ${changed}` : ''}${made.length ? ` → started ${made.length}: ${made.map((x) => x.title).join('; ')}` : ''}`.slice(0, 700), result: { items, moves: made } };
+      },
+    },
+    {
       key: 'growth-plan', title: 'Pick today\'s growth moves and hand them out', at: ['14:00'],
       async run(ctx) {
         if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
@@ -1010,7 +1096,8 @@ ngozi.jobs.push(sendEmailsJob('ngozi'));
 
 const { funmi } = require('./qa');
 const { chidi } = require('./marketing');
-const AGENTS = [bayo, chidi, ada, tunde, kemi, ngozi, funmi];
+const { sade } = require('./sade');
+const AGENTS = [bayo, chidi, ada, tunde, sade, kemi, ngozi, funmi];
 
 // Sub-agents: which of its lead's jobs each may run, and how its focus (plain
 // words) becomes that job's input.

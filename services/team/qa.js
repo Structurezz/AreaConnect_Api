@@ -55,7 +55,9 @@ async function reviewEmails(task, settings = {}) {
     else if (seen.has(addr)) flag(e, 'Same person twice in this batch');
     else if (recent.has(addr)) flag(e, 'Already emailed recently');
     else if (/\.gov(\.ng)?$/i.test(addr)) flag(e, 'Government address: not part of the plan');
-    else if (!toCustomers && isGenericEmail(addr)) flag(e, `${addr.split('@')[0]}@ is a shared inbox: it would only get a generic reply`);
+    // sharedOk: a school/hotel/clinic inbox the head reads, or a company whose
+    // head has no published address of their own (agents.js pitchable).
+    else if (!toCustomers && isGenericEmail(addr) && !e.sharedOk) flag(e, `${addr.split('@')[0]}@ is a shared inbox: it would only get a generic reply`);
     else if (!(await canReceive(addr))) flag(e, `${addr.split('@')[1]} doesn't receive email: it would bounce`);
     if (task.job === 'outreach' && !realName(e.name)) flag(e, `“${e.name || 'no name'}” isn't a real person's name`);
     if (task.job === 'outreach' && !String(e.company || '').trim()) flag(e, 'No company: the pitch would read oddly');

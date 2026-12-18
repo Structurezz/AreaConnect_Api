@@ -167,7 +167,7 @@ async function attachCover(article) {
   if (!blogImages.isConfigured() || article.cover?.url) return article;
   try {
     const usedIds = new Set((await Article.find({ 'cover.photoId': { $nin: ['', null] } }, 'cover.photoId').lean()).map((x) => x.cover?.photoId).filter(Boolean));
-    const cover = await blogImages.coverFor({ title: article.title, excerpt: article.excerpt, sector: article.sector, usedIds, slug: article.slug });
+    const cover = await blogImages.coverFor({ title: article.title, excerpt: article.excerpt, sector: article.sector, category: article.category, usedIds, slug: article.slug });
     if (cover) { article.cover = cover; await article.save(); }
   } catch (err) {
     console.warn(`[blog] cover photo failed for "${article.title}": ${err.message}`);
@@ -207,6 +207,28 @@ async function fixMissingCovers({ limit = 10 } = {}) {
     }
   }
   if (out.covered.length && process.env.NETLIFY_BUILD_HOOK) fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' }).catch(() => {});
+  return out;
+}
+
+// Gives published articles a photo starring our models (blogImages.js) in
+// place of an older stock photo, newest first. Kemi runs it (agents.js
+// model-photos); `article` redoes one article, with a chosen cast/scene.
+async function refreshPhotos({ limit = 8, article, cast, scene } = {}) {
+  const q = article
+    ? { $or: [{ slug: String(article).toLowerCase().replace(/^.*\/blog\//, '').trim() }, { title: new RegExp(String(article).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 120), 'i') }] }
+    : { status: 'published', 'cover.provider': { $ne: 'gemini' } };
+  const rows = await Article.find(q).sort({ publishedAt: -1 }).limit(article ? 1 : limit);
+  const out = { done: [], failed: [], left: 0 };
+  for (const a of rows) {
+    const cover = await blogImages.modelCover({ title: a.title, excerpt: a.excerpt, sector: a.sector, category: a.category, slug: a.slug, cast, scene })
+      .catch((err) => { console.warn(`[blog] model photo failed for "${a.title}": ${err.message}`); return null; });
+    if (!cover) { out.failed.push(a.title); continue; }
+    a.cover = cover;
+    await a.save();
+    out.done.push({ title: a.title, cast: cover.cast, url: `/blog/${a.slug}` });
+  }
+  out.left = await Article.countDocuments({ status: 'published', 'cover.provider': { $ne: 'gemini' } });
+  if (out.done.length && process.env.NETLIFY_BUILD_HOOK) fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' }).catch(() => {});
   return out;
 }
 
@@ -270,4 +292,4 @@ function startBlogWriter({ intervalMs = 60 * 60_000 } = {}) {
   console.log('[blog] daily AI writer started');
 }
 
-module.exports = { writeArticle, attachCover, publishWithCover, fixMissingCovers, startBlogWriter, TOPICS, topicKey, SECTORS, PRODUCT_FACTS };
+module.exports = { writeArticle, refreshPhotos, attachCover, publishWithCover, fixMissingCovers, startBlogWriter, TOPICS, topicKey, SECTORS, PRODUCT_FACTS };

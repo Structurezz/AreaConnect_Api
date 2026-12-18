@@ -10,7 +10,7 @@
 // go straight out and only the ones she doubts wait in admin → AI team;
 // with autopilot off the whole batch waits, with her notes.
 //
-// Env: TEAM_ENABLED=off stops it. TEAM_DAILY_PITCH_CAP (default 25).
+// Env: TEAM_ENABLED=off stops it. TEAM_DAILY_PITCH_CAP (ceiling, default 150; agents.js pitchCap).
 
 const AgentTask = require('../../models/AgentTask');
 const AgentActivity = require('../../models/AgentActivity');
@@ -244,6 +244,53 @@ async function releaseWaiting() {
   }
 }
 
+// Batches Funmi held don't wait for Michael for days: the team runs itself.
+// After 6 hours the owner rewrites the flagged emails from her notes and
+// they go back through her; what she passes goes out. A pitch she held
+// (the standard template, so it's about the recipient), anything still held
+// after the rewrite, and anything older than 2 days is dropped.
+const HELD_AFTER = 6 * 36e5;
+async function resolveHeld() {
+  const { think, isAiConfigured, COMPANY } = require('./brain');
+  const rows = await AgentTask.find({ status: 'needs_approval', 'input.qa.heldBatch': true, createdAt: { $lte: new Date(Date.now() - HELD_AFTER) } }).sort({ createdAt: 1 }).limit(3);
+  for (const task of rows) {
+    const a = byKey[task.agent];
+    const job = findJob(task.agent, task.job);
+    if (!a || settings.paused?.[a.key] || busy.has(a.key)) continue;
+    const drop = async (why) => {
+      await AgentTask.updateOne({ _id: task._id }, { $set: { status: 'rejected', decidedBy: `team: ${why}`, finishedAt: new Date() } });
+      await log(a.key, 'note', `Dropped what Funmi held (${why}): ${task.summary || task.title}`, { task: task._id });
+    };
+    const emails = task.input?.emails;
+    if (!job?.approve || !settings.autopilot?.[a.key] || !Array.isArray(emails) || task.input?.secondLook || Date.now() - task.createdAt > 2 * 864e5 || !isAiConfigured()) {
+      await drop(!Array.isArray(emails) ? 'a held pitch is not sent' : task.input?.secondLook ? 'still not right after a rewrite' : 'too old to send');
+      continue;
+    }
+    busy.add(a.key);
+    try {
+      const held = task.input.qa?.held || {};
+      const Q = require('./qa');
+      const fixed = await think(`${COMPANY}
+
+You are ${a.name}, ${a.role}. Funmi (quality) held these emails of yours. Rewrite each one so it fixes exactly what she said, keeping it short, warm, specific to the recipient and true (no invented facts, offers or numbers). If one can't be fixed honestly, return it with "drop": true.
+${emails.map((e, i) => `${i + 1}. To ${e.name || e.site || ''} <${e.email}>${e.company ? ` (${e.company})` : ''}\nFunmi: ${held[Q.itemKey(task.job, e)] || task.input.qa?.notes || 'see the email'}\nSubject: ${e.subject}\n${e.text}`).join('\n\n')}
+
+Return ONLY JSON: [{"n": number, "subject": string, "text": string, "drop": boolean}]`, { temperature: 0.5, smart: true, timeoutMs: 120_000 }).catch(() => null);
+      const next = emails.map((e, i) => { const f = Array.isArray(fixed) ? fixed.find((x) => x.n === i + 1) : null; return f && !f.drop && f.text ? { ...e, subject: String(f.subject || e.subject).slice(0, 180), text: String(f.text) } : null; }).filter(Boolean);
+      if (!next.length) { await drop('couldn\'t be fixed honestly'); continue; }
+      task.input = { ...task.input, emails: next, secondLook: true };
+      task.markModified('input');
+      await log(a.key, 'note', `Rewrote ${next.length} email${next.length === 1 ? '' : 's'} Funmi held, from her notes; back to her for a check`, { task: task._id });
+      if (!await sendThroughFunmi(task, job, ctxFor(a.key, task), `${task.summary || task.title} (rewritten)`)) task.status = 'needs_approval';
+      await task.save();
+    } catch (err) {
+      await AgentTask.updateOne({ _id: task._id }, { $set: { status: 'failed', error: String(err.message).slice(0, 500), finishedAt: new Date() } });
+    } finally {
+      busy.delete(a.key);
+    }
+  }
+}
+
 // A teammate finishes agreed work and tells Bayo; Bayo decides the next
 // move on the spot (0–2 follow-on tasks, no busywork). Follow-ons of
 // follow-ons stop at depth 2 so the team can't chase its own tail.
@@ -415,6 +462,8 @@ async function tick(now = new Date()) {
     if (now.getUTCMinutes() % 10 === 0) {
       await recoverStale().catch((err) => console.error('[team] recover failed:', err.message));
       await closeIdleCalls().catch((err) => console.error('[team] closing idle calls failed:', err.message));
+      // In the background: a rewrite and send can take a minute or two.
+      resolveHeld().catch((err) => console.error('[team] resolving held batches failed:', err.message));
     }
     await require('./meetings').maybeHold(now, { log, metrics, handoff, settings, emit }).catch((err) => console.error('[team] meeting failed:', err.message));
   } finally {

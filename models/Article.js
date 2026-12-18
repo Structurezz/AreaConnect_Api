@@ -25,9 +25,10 @@ const articleSchema = new mongoose.Schema({
     photographer:    { type: String, default: '' },
     photographerUrl: { type: String, default: '' },
     sourceUrl:       { type: String, default: '' },
-    provider:        { type: String, default: '' },   // pixabay | pexels
+    provider:        { type: String, default: '' },   // gemini (our models) | pixabay | pexels
     photoId:         { type: String, default: '', index: true },
     query:           { type: String, default: '' },
+    cast:            { type: [String], default: undefined }, // our models in a Gemini photo (blogImages.js)
   },
   sector:         { type: String, enum: ['estate', 'university', 'school', 'hotel', 'industrial', 'hospital', 'all'], default: 'estate', index: true },
   author:         { type: String, default: 'AreaConnector Editorial' },

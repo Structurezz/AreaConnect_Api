@@ -259,6 +259,8 @@ THE PLAN (set by Michael, 13 December 2026) — every agent works to it:
 4. Become the money layer: service charge and levy collection through Paystack is the lock-in.
 5. Claim the category: "Nigeria's estate operating system". Proof first (flagship estates, real numbers), then press (TechCabal, Nairametrics, BusinessDay) and professional bodies (NIESV, facility-management associations).
 6. Then Abuja and Port Harcourt (months 6–12), then Accra and Nairobi (18–24 months).
+7. Pipeline volume (Michael, 18 December 2026): 100–200 fresh, verified leads EVERY DAY, emailed and followed up. Sade (lead researcher, sales office) finds them across every site type we sell (estates first, plus schools, universities, hotels, hospitals and industrial sites) in Lagos first, then Abuja, Port Harcourt and Ibadan; Tunde emails and follows up. Estates stay the marketing and content focus; sales prospects every site type.
+8. The team runs itself, around the clock. Michael wants a world-class team that moves the company towards a billion-dollar business without being pushed: Bayo sets and resets the milestones and hands out the work, everyone does their part without waiting to be asked, and Michael only gets what truly needs him (money, legal, a big customer's decision).
 
 Only these product facts are true; never claim anything beyond them:
 ${PRODUCT_FACTS}

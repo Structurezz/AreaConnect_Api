@@ -10,7 +10,7 @@ const prospectSchema = new mongoose.Schema({
   state:   { type: String, default: '' },
   type: {
     type: String,
-    enum: ['developer', 'estate_manager', 'property_company', 'investment_firm', 'government', 'residents_assoc', 'security_company'],
+    enum: ['developer', 'estate_manager', 'property_company', 'investment_firm', 'government', 'residents_assoc', 'security_company', 'school', 'university', 'hotel', 'hospital', 'industrial'],
     default: 'estate_manager',
   },
   status: {
@@ -18,6 +18,8 @@ const prospectSchema = new mongoose.Schema({
     enum: ['new', 'contacted', 'interested', 'converted', 'declined'],
     default: 'new',
   },
+  // Which kind of site they run (estate, school, university, hotel, hospital, industrial)
+  sector:      { type: String, default: 'estate', index: true },
   website:     { type: String, default: '' },
   emailSentAt: { type: Date },
   followedUpAt: { type: Date },   // the AI sales agent's follow-up email (services/team)

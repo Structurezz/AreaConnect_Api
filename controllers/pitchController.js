@@ -387,10 +387,21 @@ Only include entries with a real, publicly listed email that belongs to the name
     const seen        = new Set(existingEmails.map(e => e.toLowerCase()));
     const { isGenericEmail } = require('../utils/emailQuality');
 
+    // Never a guessed address: Gemini fills in firstname.lastname@ patterns
+    // that bounce (every bounce in Dec 2026 came from here). An address counts
+    // only if the source page or the company's own site publishes it.
+    const LF = require('../services/team/leadFinder');
+    const { canReceive } = require('../utils/emailQuality');
+    const published = async (p, email) => {
+      if (p.source && await LF.publishedOn(email, p.source)) return true;
+      const origin = /^https?:\/\//i.test(p.website || '') ? new URL(p.website).origin : '';
+      return origin ? (await LF.siteEmails(origin)).includes(email) : false;
+    };
     const newProspects = [];
     for (const p of generated) {
       const email = String(p.email || '').toLowerCase().trim();
       if (!p.name || /not applicable|^n\/?a$|unknown|^none$/i.test(String(p.name).trim()) || !p.company || !EMAIL_RE.test(email) || isGenericEmail(email) || seen.has(email)) continue;
+      if (!(await published(p, email).catch(() => false)) || !(await canReceive(email))) continue;
       seen.add(email);
       newProspects.push({
         name:    p.name,
