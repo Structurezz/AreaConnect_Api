@@ -87,12 +87,16 @@ function ctxFor(agent, task) {
     metrics,
     log: (kind, text, data) => log(agent, kind, text, { task: task?._id, data }),
     handoff: (to, job, title, input = {}, from = agent) => handoff(to, job, title, input, from),
+    // Ring Michael onto a call (urgent things only; see call.js ring()).
+    ring: (opts) => require('./call').ring({ agent, ...opts }, { log, emit, settings }),
   };
 }
 
 async function handoff(to, job, title, input = {}, from = 'you') {
   const t = await AgentTask.create({ agent: to, job, title, input, source: from === 'you' ? 'admin' : from === 'standup' ? 'standup' : 'agent', status: 'queued' });
   if (from !== 'you' && from !== 'standup' && from !== to) await log(from, 'handoff', `Asked ${byKey[to]?.name || to}: ${title}`, { task: t._id });
+  // Start it now if that agent is free, instead of waiting for the next tick.
+  if (isEnabled() && timer) setImmediate(() => claimQueued(new Date()).catch(() => {}));
   return t;
 }
 
@@ -117,11 +121,15 @@ async function runTask(task) {
     if (task.source !== 'schedule' || !job.every) await log(task.agent, 'start', task.title, { task: task._id });
     const out = (await job.run(ctx, task.input || {})) || {};
     if (out.approval) {
-      const auto = settings.autopilot?.[task.agent];
+      // Only email batches can go out on autopilot; anything else (a change
+      // to the posting rules) always waits for Michael.
+      const emails = Array.isArray(out.approval.emails) || Array.isArray(out.approval.prospects);
+      const auto = emails && settings.autopilot?.[task.agent];
       Object.assign(task, { input: { ...(task.input || {}), ...out.approval }, summary: out.summary });
+      task.markModified('input');
       if (!(auto && job.approve && await sendThroughFunmi(task, job, ctx, out.summary))) {
         // Autopilot off (or Funmi couldn't check): the batch waits, with her notes.
-        const qa = await require('./qa').reviewEmails(task, settings).catch(() => null);
+        const qa = emails ? await require('./qa').reviewEmails(task, settings).catch(() => null) : null;
         if (qa) {
           task.input = { ...task.input, qa: { notes: qa.notes, held: Object.fromEntries(qa.hold.map((h) => [require('./qa').itemKey(task.job, h.item), h.why])) } };
           task.markModified('input');
@@ -247,7 +255,7 @@ async function reportToBayo(task) {
   const depth = Number(task.input?.depth) || 0;
   if (depth >= 2) return;
   await log(task.agent, 'handoff', text, { task: task._id });
-  const { think, isAiConfigured, COMPANY } = require('./brain');
+  const { think, isAiConfigured, COMPANY, vet } = require('./brain');
   if (!isAiConfigured()) return;
   try {
     const open = await AgentTask.find({ source: { $ne: 'schedule' }, status: { $in: ['queued', 'running', 'needs_approval'] } }).select('agent title').limit(30).lean();
@@ -269,7 +277,8 @@ Return ONLY JSON: {"say": string (one line from you to the team: what happens ne
     const moves = (Array.isArray(r?.actions) ? r.actions : []).slice(0, 2).map((m) => ({ ...m, input: { ...(m.input && typeof m.input === 'object' ? m.input : {}), depth: depth + 1, ...(m.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
     const made = await handoffs({ handoff: (a, j, t, i) => handoff(a, j, t, i, 'bayo') }, moves, 'bayo');
     if (task.call && made.length) await AgentTask.updateMany({ _id: { $in: made.map((m) => m.task) } }, { $set: { call: task.call } });
-    if (r?.say) await log('bayo', 'insight', `${made.length ? '' : 'Noted, nothing more needed. '}${r.say}`.slice(0, 600), { task: task._id });
+    const said = vet(r?.say);
+    if (said) await log('bayo', 'insight', said.slice(0, 600), { task: task._id });
   } catch (err) {
     console.error('[team] Bayo couldn\'t plan the next move:', err.message);
   }
@@ -435,10 +444,11 @@ async function recoverStale() {
 
 // A call Michael left stays open for him to rejoin; after 3 quiet hours it
 // is wrapped up, so what he said is remembered and its tasks report back.
+// A ring he didn't answer ends after 20 minutes.
 async function closeIdleCalls() {
   const TeamCall = require('../../models/TeamCall');
-  for (const c of await TeamCall.find({ status: 'live', updatedAt: { $lt: new Date(Date.now() - 3 * 36e5) } }).select('_id').lean()) {
-    await require('./call').end(c._id, { log, handoff, emit, settings }, { quiet: true });
+  for (const c of await TeamCall.find({ status: 'live', $or: [{ updatedAt: { $lt: new Date(Date.now() - 3 * 36e5) } }, { ringing: true, createdAt: { $lt: new Date(Date.now() - 20 * 6e4) } }] }).select('_id').lean()) {
+    await require('./call').end(c._id, { log, handoff, emit, settings });
   }
 }
 

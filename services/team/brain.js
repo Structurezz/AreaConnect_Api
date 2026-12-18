@@ -190,9 +190,30 @@ async function forget(index) {
   return rows;
 }
 async function memoryText() {
-  const [rows, promised, playbook] = await Promise.all([getMemory().catch(() => []), promises().catch(() => ''), require('./learn').playbookText().catch(() => '')]);
+  const [rows, promised, playbook, done, lead] = await Promise.all([getMemory().catch(() => []), promises().catch(() => ''), require('./learn').playbookText().catch(() => ''), resultsText().catch(() => ''), leadText().catch(() => '')]);
   const rules = rows.length ? `WHAT THE TEAM HAS LEARNED AND AGREED (follow these; newest last):\n${rows.map((r) => `- ${r.agent ? `[${r.agent}] ` : ''}${r.text}`).join('\n')}\n\n` : '';
-  return `${rules}${playbook}${promised}`;
+  return `${lead}${rules}${done}${playbook}${promised}`;
+}
+
+// The results of the team's own work (results.js), so every prompt starts
+// from outcomes rather than activity.
+let resultsCache = { at: 0, text: '' };
+async function resultsText() {
+  if (Date.now() - resultsCache.at < 5 * 60_000) return resultsCache.text;
+  const R = require('./results');
+  resultsCache = { at: Date.now(), text: `${R.resultsBrief(await R.results(7))}\n\n` };
+  return resultsCache.text;
+}
+
+// Bayo's milestones for the week and his latest verdict on each agent:
+// every agent sees them, so the targets and the warnings drive the work.
+async function leadText() {
+  const AppConfig = require('../../models/AppConfig');
+  const [ms, card] = await Promise.all(['team.milestones', 'team.scorecard'].map((key) => AppConfig.findOne({ key }).lean().then((d) => d?.value || null)));
+  const parts = [];
+  if (ms?.items?.length) parts.push(`THIS WEEK'S MILESTONES, set by Bayo (week of ${ms.week}); everything you do should move one of these:\n${ms.items.map((m) => `- ${m.title} (owner ${m.owner}; from ${m.baseline} to ${m.target})${m.status ? ` [${m.status}]` : ''}`).join('\n')}`);
+  if (card?.agents) parts.push(`BAYO'S LATEST SCORECARD (${String(card.at).slice(0, 10)}): ${Object.entries(card.agents).map(([k, v]) => `${k} ${v.grade}${v.strikes ? ` (${v.strikes} strike${v.strikes === 1 ? '' : 's'} this week)` : ''}: ${v.note}`).join(' | ')}`);
+  return parts.length ? `${parts.join('\n\n')}\n\n` : '';
 }
 
 // What the team has promised Michael and not delivered yet: decisions from
@@ -244,6 +265,12 @@ ${PRODUCT_FACTS}
 
 Never invent numbers, customers, testimonials or results. Use the real figures you're given.
 
+HOW YOU WORK AND REPORT (this is real-time work, not a chat):
+- Do, then say what was done: one plain line of fact with the number, name or link. No preamble, no pep talk, no restating the task, no plans dressed up as results.
+- Never say what you can't do. If one route doesn't work, take the nearest one that does (another job, another prospect, another idea, another teammate's job) and report that.
+- Never invent limits, blocks or waiting states: no "daily limit", "system cap", "blocked until tomorrow", "awaiting sign-off", "still running", "pending". Only a limit a job or tool actually returned is real, and you quote it word for word.
+- Never claim something happened unless a job or tool did it. Your own lookups only read data.
+
 Michael's personal email is ${MICHAEL_EMAIL} (o-r-i-z-u). The system copies him on every batch of emails the team sends, automatically.
 
 THE MONEY TARGET (Michael, 15 December 2026): at least ₦2,000,000,000 revenue in 2027, about ₦167m a month on average, so we need to exit 2027 well above that. Subscriptions alone (₦20k–₦100k per site a month) mean roughly 2,000–3,000 paying sites, so every agent thinks in naira and in leverage:
@@ -256,4 +283,25 @@ Judge every idea by naira it can bring and how soon. Revenue on the scoreboard i
 
 MODE (Michael, 14 December 2026): WAR FOOTING. We need paying customers fast. Every agent judges every idea by one question: does it get a Lagos estate to a demo, a trial or paying THIS WEEK? Prefer the move that converts soonest over the one that looks busy. Be bold, be specific, kill what isn't converting.` };
 
-module.exports = { think, investigate, transcribe, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, consolidate, forget, memoryText };
+// The last line of defence on anything a model wrote (summaries, notes,
+// meeting and call lines): drops sentences that invent blockers or say what
+// an agent can't do, and the filler around them. Code-written facts (real
+// caps, real errors) never pass through here.
+const BLOCKER = [
+  /\b(I|we)('m| am| are)? ?(can't|cannot|can not|couldn't|could not|unable to|not able to)\b/i,
+  /\b(daily|system|platform|posting|publishing|article|rate) (limit|cap|quota)\b/i,
+  /\bblocked\b/i,
+  /\b(await(ing)?|pending|waiting (for|on)) (your |michael'?s? |bayo'?s? |chidi'?s? |the )?(sign-?off|approval|confirmation|access|go-ahead)\b/i,
+  /\b(remains?|still|currently) (running|in progress|pending|underway|queued)\b/i,
+  /\b(goes|go|will go|wait|waits|held|pushed|moved) (out )?(until |till |to )?tomorrow\b/i,
+];
+const FILLER = /^((great|good|exciting) news|just a quick update|quick update|as discussed|as agreed|rest assured|happy to report( that)?|great|absolutely|sure|ok(ay)?)[,!:.\s-]+(michael[,!:.\s-]+)?/i;
+function vet(text) {
+  const sentences = String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s+(?=[A-Z“"'])/);
+  return sentences
+    .filter((x) => !BLOCKER.some((rx) => rx.test(x)))
+    .map((x) => x.replace(FILLER, '').replace(/^\w/, (c) => c.toUpperCase()))
+    .filter(Boolean).join(' ').trim();
+}
+
+module.exports = { think, investigate, transcribe, isAiConfigured, COMPANY, MODEL, SMART_MODEL, getMemory, remember, consolidate, forget, memoryText, vet };

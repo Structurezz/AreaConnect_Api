@@ -15,7 +15,7 @@ const AgentReport = require('../../models/AgentReport');
 const User = require('../../models/User');
 const { AGENTS, byKey, assignableList, handoffs, subJobsFor, subInput, MAX_SUBS } = require('./agents');
 const SubAgent = require('../../models/SubAgent');
-const { think, isAiConfigured, COMPANY } = require('./brain');
+const { think, isAiConfigured, COMPANY, vet } = require('./brain');
 const M = require('./metrics');
 
 const DAY = 864e5;
@@ -192,7 +192,7 @@ Each action's title says exactly what and why in one line (e.g. "Find estate man
 
 Return ONLY JSON: {"headline": string, "transcript": [{"agent": "${AGENTS.map((a) => a.key).join('"|"')}", "text": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}], "hires": [{"parent": string, "name": string (2–3 words, e.g. "Lekki scout"), "role": string (one line), "job": string, "focus": string, "everyHours": number (3–24), "why": string}]}`, { temperature: 0.8, smart: true }).catch(() => null);
   }
-  const transcript = (r?.transcript || []).filter((l) => byKey[l.agent] && l.text).map((l) => ({ agent: l.agent, text: String(l.text).slice(0, 600) }));
+  const transcript = (r?.transcript || []).filter((l) => byKey[l.agent] && l.text).map((l) => ({ agent: l.agent, text: vet(l.text).slice(0, 600) })).filter((l) => l.text);
   if (!transcript.length) {
     transcript.push({ agent: 'bayo', text: `Morning team. ${m.site.views24} website visits in 24 hours, ${m.site.visitors7} visitors this week, ${m.signups.estates7} new sign-ups, ${m.demos.upcoming} demos ahead. Quick round, please.` });
     for (const a of AGENTS.filter((x) => x.key !== 'bayo')) {
@@ -217,6 +217,16 @@ Return ONLY JSON: {"headline": string, "transcript": [{"agent": "${AGENTS.map((a
     { upsert: true, new: true },
   );
   await team.log('bayo', 'done', `Standup held: ${actions.length} action item${actions.length === 1 ? '' : 's'} agreed`);
+  // Ring Michael to go through it with the team (he can pick up or not).
+  try {
+    const TeamCall = require('../../models/TeamCall');
+    const head = String(report.headline || '').replace(/\s+/g, ' ').slice(0, 220);
+    const date = new Date(now).toLocaleDateString('en-GB', { timeZone: 'Africa/Lagos', weekday: 'long', day: 'numeric', month: 'long' });
+    const c = await require('./call').ring({ agent: 'bayo', members: AGENTS.map((a) => a.key), topic: `Daily standup · ${date}`,
+      reason: `The standup's done: ${head}. ${actions.length} action${actions.length === 1 ? '' : 's'} agreed. Want to go through it with the team?`,
+      opening: `Morning Michael, it's Bayo. We've just had the standup. ${head}. We agreed ${actions.length} action${actions.length === 1 ? '' : 's'}. Shall I take you through them, or is there something you want us on first?` }, team);
+    if (c && actions.length) await TeamCall.updateOne({ _id: c._id }, { $set: { agenda: actions.slice(0, 6).map((x) => ({ title: String(x.title).slice(0, 200), owner: x.agent })) } });
+  } catch (err) { console.warn('[team] standup ring failed:', err.message); }
   return report;
 }
 

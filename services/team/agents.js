@@ -4,9 +4,10 @@
 // asks for.
 //
 // A job: { key, title, at?: ['HH:MM'], every?: minutes, assignable?, run(ctx, input), approve?(ctx, task) }
-// run returns { summary, result?, approval? }. With `approval`, the task
-// is checked by Funmi (qa.js), then sent on autopilot or waits in admin → AI
-// team for a yes. Only emails to people outside the company are gated.
+// run returns { summary, result?, approval? }. With `approval: { emails }` or
+// `{ prospects }`, the batch is checked by Funmi (qa.js), then sent on
+// autopilot or waits in admin → AI team for a yes. Any other approval (Ada's
+// `{ rules }`) always waits for Michael: autopilot never decides it.
 //
 // ctx: { log(kind, text, data), metrics(), handoff(agent, job, title, input), settings, now }
 
@@ -23,6 +24,10 @@ const { isGenericEmail } = require('../../utils/emailQuality');
 const { closest } = require('./similar');
 const { reachable, reachableQuery } = require('./deliverability');
 const { canReceive } = require('../../utils/emailQuality');
+const { openOutbox, recentContacts } = require('./outbox');
+// brain.vet strips invented blockers and filler from model-written text
+// (read lazily: brain.js may be mid-edit and must not break loading).
+const vet = (t) => { if (t == null || t === '') return ''; const v = require('./brain').vet; return String((v ? v(String(t)) : t) || '').trim(); };
 
 const DAY = 864e5;
 const SITE = 'https://area-connector.com';
@@ -31,6 +36,11 @@ const esc = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const unsign = (t = '') => String(t).replace(/\n+\s*(best|kind regards|regards|warm regards|warmly|cheers|thanks|thank you|sincerely)[^\n]*(\n[^\n]*){0,3}$/i, '').replace(/[\s,]*(best,?\s*)?michael orizu[^\n]*$/i, '').trim();
 const getCfg = async (key, def) => (await AppConfig.findOne({ key }).lean())?.value ?? def;
 const setCfg = (key, value) => AppConfig.updateOne({ key }, { $set: { value } }, { upsert: true });
+// Lagos is UTC+1 all year (no DST), so a plain offset is exact.
+const lagosDay = (d) => new Date(+new Date(d) + 36e5).toISOString().slice(0, 10);
+const lagosAt = (day, hm) => { const [y, mo, da] = day.split('-').map(Number); const [h, mi] = hm.split(':').map(Number); return new Date(Date.UTC(y, mo - 1, da, h - 1, mi)); };
+const weekOf = (d) => lagosDay(+lagosAt(lagosDay(d), '12:00') - ((new Date(+new Date(d) + 36e5).getUTCDay() + 6) % 7) * DAY); // Monday
+const fmtWhen = (d) => new Date(d).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 // A plain, personal email from Michael (replies go to him). buildPersonal
 // is also the admin's preview of exactly what goes out.
@@ -59,10 +69,47 @@ async function sendTemplated(msg) {
 // ════════════════════════════════════════════════════════════════════
 // Ada: social media manager
 // ════════════════════════════════════════════════════════════════════
+// Posting rules (publisher.js, AppConfig 'social.rules'): Ada may ASK to
+// change them; only Michael's yes in admin → AI team (runner.decide →
+// approve) changes them. The request emails him and waits.
+async function askRuleChange(ctx, want, reason) {
+  const P = require('../social/publisher');
+  const now = await P.loadRules({ fresh: true });
+  const cur = { maxPerDay: now.maxPerDay, minGapHours: now.minGapHours, quiet: { ...now.quiet } };
+  let next;
+  try { next = P.cleanRules(want, cur); } catch (err) { return { summary: `Couldn't ask for that rule change: ${err.message}` }; }
+  if (JSON.stringify(next) === JSON.stringify(cur)) return { summary: `The posting rules are already ${P.describeRules(cur)}` };
+  if (await AgentTask.exists({ agent: 'ada', job: 'posting-rules', status: 'needs_approval' })) return { summary: 'A posting-rules request is already waiting for Michael' };
+  const why = String(reason || '').trim().slice(0, 600) || 'More room for posts';
+  const to = (ctx.settings?.copyTo || []).filter(Boolean);
+  const row = (l, a, b) => `<tr><td style="padding:6px 12px 6px 0;color:#64748b">${l}</td><td style="padding:6px 12px 6px 0">${esc(a)}</td><td style="padding:6px 0;font-weight:700;color:${String(a) === String(b) ? '#0f172a' : '#be185d'}">${esc(b)}</td></tr>`;
+  if (to.length && process.env.RESEND_API_KEY) {
+    const { sendEmail, FROM } = require('../emailService');
+    await sendEmail({ from: FROM(), to, subject: `Ada asks: change the posting rules to ${P.describeRules(next)}`.slice(0, 180),
+      text: `Ada would like to change the posting rules.
+
+${why}
+
+Now: ${P.describeRules(cur)}
+Asked for: ${P.describeRules(next)}
+
+Nothing changes until you approve it: https://admin.area-connector.com/team`,
+      html: `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#0f172a"><div style="font-size:12px;font-weight:700;letter-spacing:.08em;color:#ec4899">AREACONNECTOR AI TEAM · NEEDS YOUR OK</div>
+    <h1 style="font-size:19px;margin:6px 0 12px">Ada would like to change the posting rules</h1><p style="font-size:14px;line-height:1.55">${esc(why)}</p>
+    <table style="font-size:14px;border-collapse:collapse;margin:8px 0 14px"><tr><th></th><th style="text-align:left;color:#64748b;font-size:12px">Now</th><th style="text-align:left;color:#64748b;font-size:12px">Asked for</th></tr>
+    ${row('Posts a day', cur.maxPerDay, next.maxPerDay)}${row('Hours between posts', cur.minGapHours, next.minGapHours)}${row('Quiet hours (Lagos)', `${cur.quiet.from}–${cur.quiet.to}`, `${next.quiet.from}–${next.quiet.to}`)}</table>
+    <p style="font-size:13px;color:#64748b">Nothing changes until you approve it: <a href="https://admin.area-connector.com/team" style="color:#ec4899">admin → AI team → Waiting for you</a></p></div>` })
+      .catch((err) => console.warn('[team] rules request email failed:', err.message));
+  }
+  return { summary: `Asks to change the posting rules from ${P.describeRules(cur)} to ${P.describeRules(next)}: ${why}`, approval: { rules: { before: cur, after: next, reason: why } } };
+}
+// Ada's results when the guard said the day was full (ada.js finishPost).
+const LIMIT_HIT = 'and the limit is \\d+ a day';
+
 const ada = {
   key: 'ada', name: 'Ada', role: 'Social media manager', color: '#ec4899',
   expertise: `How you work: you think in hooks, not features. The first second of a Reel and the first line of a caption decide everything. You know Lagos estate life (gate wahala, unknown visitors, levy defaulters, WhatsApp group chaos, generator and security levies) and turn it into relatable, specific moments. You judge posts by saves, shares and comments, not likes; you double down on formats that get them and drop the ones that don't. Every post has one clear next step (link in bio → free trial or demo). You watch what works for proptech and Nigerian B2B brands, and you never post anything generic that could be from any company.`,
-  mission: 'Runs Instagram and Facebook: posts every day (Reels, pictures, the blog), joins what Nigeria is talking about, answers comments and flags people who could buy.',
+  mission: 'Runs Instagram and Facebook: posts every day (Reels, pictures, the blog), joins what Nigeria is talking about, answers comments and flags people who could buy. Can ask Michael to change the posting rules (posts a day, gap, quiet hours); they only change when he says yes.',
   autopilotable: true,
   jobs: [
     {
@@ -122,6 +169,40 @@ const ada = {
     {
       key: 'community', title: 'Answer comments on our posts', every: 20,
       run: (ctx) => require('./ada').community(ctx),
+    },
+    {
+      key: 'posting-rules', title: 'Ask Michael to change the posting rules (posts a day, gap, quiet hours)', assignable: true,
+      inputs: 'maxPerDay (1–12), minGapHours (1–8), quietFrom (HH:MM Lagos), quietTo (HH:MM Lagos), reason (why; give only what should change)',
+      run: (ctx, input = {}) => askRuleChange(ctx, input, input.reason),
+      async approve(ctx, task) {
+        const P = require('../social/publisher');
+        const r = await P.setRules(task.input?.rules?.after || {}, task.decidedBy || 'Michael');
+        return { summary: `Posting rules are now ${P.describeRules(r)}`, result: { rules: r } };
+      },
+    },
+    {
+      // When the limit keeps getting in the way and Instagram has been happy,
+      // ask for one more post a day. One step at a time, never past 8.
+      key: 'rules-check', title: 'Check whether the posting limit is holding us back', at: ['17:15'],
+      async run(ctx) {
+        const P = require('../social/publisher');
+        const r = await P.loadRules({ fresh: true });
+        const pause = await P.getPause();
+        const since = new Date(+ctx.now - 7 * DAY);
+        if (pause.strikes || (pause.since && new Date(pause.since) > new Date(+ctx.now - 14 * DAY))) return { summary: 'Posting was paused in the last two weeks, so no rule change' };
+        if (r.changedAt && new Date(r.changedAt) > since) return { summary: 'The rules changed this week; giving them time' };
+        if (await AgentTask.exists({ agent: 'ada', job: 'posting-rules', status: { $in: ['needs_approval', 'rejected'] }, updatedAt: { $gte: since } })) return { summary: 'A rules request is waiting or was turned down this week' };
+        if (r.maxPerDay >= Math.min(8, P.RULE_LIMITS.maxPerDay[1])) return { summary: `Already at ${r.maxPerDay} a day; not asking for more` };
+        const [noRoom, posted] = await Promise.all([
+          AgentTask.countDocuments({ agent: 'ada', summary: { $regex: LIMIT_HIT }, finishedAt: { $gte: since } }),
+          SocialPost.find({ $or: [{ status: 'posted', postedAt: { $gte: since } }, { 'instagram.status': 'posted', 'instagram.postedAt': { $gte: since } }] }).select('postedAt instagram.postedAt').lean(),
+        ]);
+        const perDay = {};
+        for (const p of posted) { const d = lagosDay(p.postedAt || p.instagram?.postedAt); perDay[d] = (perDay[d] || 0) + 1; }
+        const fullDays = Object.values(perDay).filter((n) => n >= r.maxPerDay).length;
+        if (fullDays < 3 && noRoom < 3) return { summary: `The limit isn't in the way (${fullDays} full day${fullDays === 1 ? '' : 's'}, ${noRoom} post${noRoom === 1 ? '' : 's'} with no room this week)` };
+        return askRuleChange(ctx, { maxPerDay: r.maxPerDay + 1 }, `We hit the ${r.maxPerDay}-a-day limit on ${fullDays} of the last 7 days, and ${noRoom} post${noRoom === 1 ? '' : 's'} I made had no room to go out. Instagram hasn't paused us in two weeks, so one more post a day (${r.maxPerDay + 1}) is a safe step. I'll keep the ${r.minGapHours}-hour gap and the quiet hours.`);
+      },
     },
   ],
 };
@@ -279,9 +360,12 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
       async approve(ctx, task) {
         const { sendPitchEmail } = require('../emailService');
         const out = { sent: [], failed: [], skipped: [] };
+        const box = await openOutbox();
         for (const p of task.input.prospects || []) {
           const pr = await Prospect.findById(p.id);
           if (!pr || pr.emailSentAt || pr.status !== 'new') { out.skipped.push({ id: p.id, why: 'already emailed or removed' }); continue; }
+          const why = box.hold({ id: p.id }, pr.email);
+          if (why) { out.skipped.push({ id: p.id, why }); continue; }
           try {
             const r = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city });
             if (r?.skipped) { out.skipped.push({ id: p.id, why: 'email is off on the server' }); continue; }
@@ -290,7 +374,7 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
           } catch (err) { out.failed.push({ id: p.id, error: err.message }); console.warn('[team] pitch to', pr.email, err.message); }
           await new Promise((r) => setTimeout(r, 1200)); // gentle on the sender
         }
-        return { summary: `Emailed ${out.sent.length} prospect${out.sent.length === 1 ? '' : 's'}${out.failed.length ? ` (${out.failed.length} failed)` : ''}`, result: { ...out, sentAt: new Date() } };
+        return { summary: `Emailed ${out.sent.length} prospect${out.sent.length === 1 ? '' : 's'}${out.skipped.length ? `, skipped ${out.skipped.length}` : ''}${out.failed.length ? ` (${out.failed.length} failed)` : ''}`, result: { ...out, sentAt: new Date() } };
       },
     },
     {
@@ -329,9 +413,13 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
       },
       async approve(ctx, task) {
         const out = { sent: [], failed: [], skipped: [] };
-        for (const e of task.input.emails || []) {
+        const box = await openOutbox();
+        for (const raw of task.input.emails || []) {
+          const e = box.clean(raw);
           const pr = await Prospect.findById(e.id);
           if (!pr || pr.followedUpAt || pr.status !== 'contacted') { out.skipped.push({ id: e.id, why: 'already followed up or replied' }); continue; }
+          const why = box.hold(e, pr.email);
+          if (why) { out.skipped.push({ id: e.id, why }); continue; }
           try {
             await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text });
             pr.followedUpAt = new Date(); await pr.save();
@@ -339,7 +427,7 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
           } catch (err) { out.failed.push({ id: e.id, error: err.message }); console.warn('[team] follow-up to', pr.email, err.message); }
           await new Promise((r) => setTimeout(r, 1200));
         }
-        return { summary: `Sent ${out.sent.length} follow-up email${out.sent.length === 1 ? '' : 's'}`, result: { ...out, sentAt: new Date() } };
+        return { summary: `Sent ${out.sent.length} follow-up email${out.sent.length === 1 ? '' : 's'}${out.skipped.length ? `, skipped ${out.skipped.length}` : ''}`, result: { ...out, sentAt: new Date() } };
       },
     },
     {
@@ -373,15 +461,41 @@ Return ONLY JSON: {"who": string (2–3 sentences on them, say if you couldn't f
 // Kemi: content & SEO marketer
 // ════════════════════════════════════════════════════════════════════
 const PLAN_KEY = 'team.kemi.plan';
+const PLAN_LOW = 4; // re-plan only when fewer ideas than this are queued
+const CATEGORIES = ['Guide', 'Security', 'Payments', 'Community', 'Management', 'Product'];
+const SECTORS = ['estate', 'university', 'school', 'hotel', 'industrial', 'hospital'];
+// Every hour through the day; each run publishes one article.
+const WRITE_HOURS = ['08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21'].map((h) => `${h}:05`);
+// When an asked-for article goes out: "now" (default), "HH:MM" (Lagos, today
+// or tomorrow if that's passed), "tomorrow HH:MM" or "YYYY-MM-DD HH:MM". Null = now.
+function publishAt(when, now) {
+  const w = String(when || '').trim().toLowerCase();
+  if (!w || w === 'now') return null;
+  let m = w.match(/^(\d{4}-\d{2}-\d{2})[ t](\d{1,2}):(\d{2})/);
+  if (m) return lagosAt(m[1], `${m[2].padStart(2, '0')}:${m[3]}`);
+  m = w.match(/^(tomorrow\s+)?(\d{1,2}):(\d{2})$/);
+  if (m) {
+    const hm = `${m[2].padStart(2, '0')}:${m[3]}`;
+    let at = lagosAt(lagosDay(m[1] ? +now + DAY : now), hm);
+    if (!m[1] && at <= now) at = lagosAt(lagosDay(+now + DAY), hm);
+    return at;
+  }
+  const d = new Date(when);
+  return Number.isNaN(+d) ? null : d;
+}
 const kemi = {
   key: 'kemi', name: 'Kemi', role: 'Content & SEO marketer', color: '#8b5cf6',
-  expertise: `How you work: you're an SEO strategist, not a content mill. You pick topics by search intent and buying stage: problem-aware searches ('how to manage estate visitors', 'service charge defaulters Lagos law') bring the right readers; comparison and how-to pieces convert them. You write for Lagos estate managers and residents' excos with local specifics (areas, naira amounts, Lagos tenancy and estate realities), answer the question in the first paragraph, use clear headings people skim, and link every article to a next step (free trial, demo, a related guide). You check which articles actually get views and build clusters around the winners instead of scattering topics. You never pad: one great article beats three thin ones.`,
-  mission: 'Publishes an estate article every day on what Lagos estate managers and residents search for, so Google sends us visitors.',
+  expertise: `How you work: you're an SEO strategist, not a content mill. You pick topics by search intent and buying stage: problem-aware searches ('how to manage estate visitors', 'service charge defaulters Lagos law') bring the right readers; comparison and how-to pieces convert them. You write for Lagos estate managers and residents' excos with local specifics (areas, naira amounts, Lagos tenancy and estate realities), answer the question in the first paragraph, use clear headings people skim, and link every article to a next step (free trial, demo, a related guide). You check which articles actually get views and build clusters around the winners instead of scattering topics. When someone asks for a specific article, that article is the assignment: you write exactly that, with a title that says plainly what it is.`,
+  mission: 'Writes the estate articles she\'s asked for (straight away or at a set Lagos time), and every hour publishes the next one from her search-led plan, so Google sends Lagos estate managers to us.',
   jobs: [
     {
-      key: 'seo-plan', title: 'Plan articles people are searching for', at: ['06:45'],
+      key: 'seo-plan', title: 'Plan articles people are searching for', at: ['06:45', '11:45', '16:45'], assignable: true, inputs: 'focus (optional)',
       async run(ctx, input = {}) {
         if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        // Planning is not the work: with enough queued she writes instead.
+        const queued = await getCfg(PLAN_KEY, []);
+        const last = await AgentTask.findOne({ agent: 'kemi', job: 'seo-plan', status: 'done', 'result.ideas.0': { $exists: true } }).sort({ finishedAt: -1 }).select('finishedAt').lean();
+        if (last && queued.length >= PLAN_LOW && !input.focus) return { summary: `The plan from ${fmtWhen(last.finishedAt)} still stands (${queued.length} articles queued, next: “${queued[0].title}”); writing, not re-planning` };
         const m = await ctx.metrics();
         const titles = (await Article.find({ status: 'published' }).sort({ publishedAt: -1 }).limit(120).select('title').lean()).map((a) => a.title);
         const plan = await think(`${COMPANY}
@@ -390,51 +504,78 @@ You are Kemi, AreaConnector's content and SEO marketer. ${kemi.expertise}
 Goal (the plan): articles that rank on Google and bring LAGOS ESTATE decision-makers to area-connector.com: estate and facility managers, residents' association chairmen and excos, property developers, security companies, and residents who'll push their estate to adopt it.
 What's working on the site:
 ${M.brief(m)}
-Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 5 estate article ideas with clear search intent that we have NOT covered.${await (async () => { const w = (await getCfg('team.marketing.brief', null))?.week; return w ? ` Chidi (marketing manager) set this week's themes; lean towards them where people really search for it: ${w}` : ''; })()}${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles:
-${titles.map((t) => `- ${t}`).join('\n')}
+Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 8 estate article ideas with clear search intent that we have NOT covered.${await (async () => { const w = (await getCfg('team.marketing.brief', null))?.week; return w ? ` Chidi (marketing manager) set this week's themes; lean towards them where people really search for it: ${w}` : ''; })()}${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles and the ones already queued:
+${[...titles, ...queued.map((q) => q.title)].map((t) => `- ${t}`).join('\n')}
 Return ONLY JSON: [{"title": string (sentence case, contains the search phrase), "category": "Guide"|"Security"|"Payments"|"Community"|"Management"|"Product", "sector": "estate", "keyword": string, "why": string}]`, { search: true, temperature: 0.6, timeoutMs: 90_000 });
-        const ideas = (Array.isArray(plan) ? plan : []).filter((p) => p.title && p.category).slice(0, 5);
-        // A focused batch (a sub-agent's) joins the queue; the daily plan replaces it.
-        await setCfg(PLAN_KEY, input.focus ? [...(await getCfg(PLAN_KEY, [])), ...ideas].slice(-15) : ideas);
+        const known = [...titles, ...queued.map((q) => q.title)];
+        const ideas = (Array.isArray(plan) ? plan : []).filter((p) => p.title && p.category && !closest(p.title, known, 0.6)).slice(0, 8)
+          .map((p) => ({ title: String(p.title).slice(0, 160), category: CATEGORIES.includes(p.category) ? p.category : 'Guide', sector: 'estate', keyword: String(p.keyword || '').slice(0, 100), why: String(p.why || '').slice(0, 200) }));
+        // What's still queued stays at the front.
+        await setCfg(PLAN_KEY, [...queued, ...ideas].slice(0, 30));
         if (ideas.length) ctx.log('insight', `Content plan: ${ideas.map((i) => `“${i.title}”`).join(', ')}`);
-        return { summary: `Planned ${ideas.length} search-led articles`, result: { ideas } };
+        return { summary: `Planned ${ideas.length} search-led articles (${queued.length + ideas.length} queued)`, result: { ideas } };
       },
     },
     {
-      key: 'daily-article', title: 'Publish today\'s article', at: ['07:30'],
-      async run(ctx) {
-        const start = new Date(+ctx.now - ((+ctx.now + 36e5) % DAY)); // Lagos midnight
-        const today = await Article.findOne({ status: 'published', publishedAt: { $gte: start, $lte: ctx.now } }).select('title slug').lean();
-        if (today) return { summary: `Today's article is already live: “${today.title}”` };
-        // No plan left: make one first, so the article is an estate one.
-        if (!(await getCfg(PLAN_KEY, [])).length && isAiConfigured()) await kemi.jobs.find((j) => j.key === 'seo-plan').run(ctx).catch(() => {});
+      key: 'write-article', title: 'Write and publish an article (the one asked for, else the next planned)', at: WRITE_HOURS, assignable: true,
+      inputs: `brief (the article asked for, e.g. "How to stop service charge defaulters in a Lekki estate"), title (optional), category (${CATEGORIES.join('|')}), sector (${SECTORS.join('|')}; default estate), when ("now" to publish straight away, the default; or a Lagos time to schedule it: "15:00", "tomorrow 09:00", "2026-12-24 08:00")`,
+      async run(ctx, input = {}) {
+        // Asked for later: book the write for that time and say so.
+        const at = publishAt(input.when, ctx.now);
+        if (at && at > new Date(+ctx.now + 5 * 6e4)) {
+          const what = String(input.title || input.brief || 'the next planned article').slice(0, 160);
+          await AgentTask.create({ agent: 'kemi', job: 'write-article', title: `Publish: ${what}`, input: { ...input, when: 'now' }, source: 'agent', status: 'queued', dueAt: at });
+          return { summary: `Scheduled “${what}” to publish ${fmtWhen(at)} (Lagos)`, result: { scheduledFor: at } };
+        }
+        if (input.brief || input.title) return writeAsked(ctx, input);
+        // Asked-for articles go first: one due now runs next in my lane.
+        const waiting = await AgentTask.findOne({ agent: 'kemi', job: 'write-article', status: 'queued', source: { $ne: 'schedule' }, dueAt: { $lte: ctx.now } }).select('title').lean();
+        if (waiting) return { summary: `Writing the asked-for “${waiting.title.replace(/^Publish: /, '')}” first` };
+        // Queue empty: plan now rather than lose this hour.
+        if (!(await getCfg(PLAN_KEY, [])).length && isAiConfigured()) await kemi.jobs.find((j) => j.key === 'seo-plan').run(ctx).catch(() => null);
         return writeFromPlan(ctx);
       },
-    },
-    {
-      key: 'write-article', title: 'Write and publish an article', assignable: true,
-      inputs: 'title (required), category (Guide|Security|Payments|Community|Management|Product), sector (estate|university|school|hotel|industrial|hospital)',
-      async run(ctx, input = {}) { return writeFromPlan(ctx, input.title ? input : null); },
     },
   ],
 };
 
-async function writeFromPlan(ctx, idea) {
+// An article someone asked for. No daily cap: the one guard is not publishing
+// the same article twice (last 14 days).
+async function writeAsked(ctx, input) {
+  const { writeArticle } = require('../blogWriter');
+  const brief = String(input.brief || '').trim();
+  let title = String(input.title || '').trim();
+  let category = CATEGORIES.includes(input.category) ? input.category : null;
+  const sector = SECTORS.includes(input.sector) ? input.sector : 'estate';
+  // writeArticle takes a title, so a brief becomes a plain, searchable one.
+  if (!title && brief && isAiConfigured()) {
+    const t = await think(`${COMPANY}\n\nYou are Kemi, AreaConnector's content and SEO marketer. You were asked for this article: "${brief}".\nGive it a title that says plainly what the article is (sentence case, contains the phrase people search for, under 90 characters), and its category.\nReturn ONLY JSON: {"title": string, "category": "${CATEGORIES.join('"|"')}"}`, { temperature: 0.3, timeoutMs: 45_000, memory: false }).catch(() => null);
+    title = String(t?.title || '').trim().slice(0, 140);
+    category = category || (CATEGORIES.includes(t?.category) ? t.category : null);
+  }
+  title = title || brief.slice(0, 140);
+  const recent = (await Article.find({ createdAt: { $gte: new Date(+ctx.now - 14 * DAY) } }).select('title').lean()).map((a) => a.title);
+  const dup = closest(title, recent, 0.55) || (brief && closest(brief, recent, 0.55));
+  if (dup) return { summary: `Already published this one: “${dup.text}”` };
+  return published(ctx, await writeArticle([category || 'Guide', title, sector]));
+}
+
+async function writeFromPlan(ctx) {
   const { writeArticle } = require('../blogWriter');
   let plan = await getCfg(PLAN_KEY, []);
-  // Never a variation of something already on the blog: drop planned ideas
-  // that are, and refuse an asked-for title that is.
+  // Never a variation of something already on the blog: drop planned ideas that are.
   const titles = (await Article.find({}).sort({ publishedAt: -1 }).limit(150).select('title').lean()).map((a) => a.title);
-  if (idea?.title) {
-    const dup = closest(idea.title, titles, 0.6);
-    if (dup) return { summary: `Skipped: “${idea.title}” is too close to “${dup.text}”, already on the blog` };
-  }
   const before = plan.length;
   plan = plan.filter((p) => !closest(p.title, titles, 0.6));
   if (plan.length !== before) await setCfg(PLAN_KEY, plan);
-  const pick = idea || plan[0] || null;
-  const a = await writeArticle(pick ? [pick.category || 'Guide', pick.title, pick.sector || 'estate'] : undefined);
-  if (!idea && pick) await setCfg(PLAN_KEY, plan.slice(1));
+  const pick = plan[0];
+  // THE PLAN: estate articles only, so no rotating-sector filler when empty.
+  if (!pick) return { summary: 'Nothing queued to write; waiting for the next plan' };
+  await setCfg(PLAN_KEY, plan.slice(1));
+  return published(ctx, await writeArticle([pick.category || 'Guide', pick.title, pick.sector || 'estate']));
+}
+
+function published(ctx, a) {
   if (a.status !== 'published') {
     ctx.log('done', `Wrote “${a.title}”, held as a draft until it has a cover photo (retried hourly)`);
     return { summary: `Wrote “${a.title}”; it goes live once it has a cover photo`, result: { article: String(a._id) } };
@@ -450,8 +591,8 @@ const PULSE_KEY = 'team.bayo.lastPulse';
 const EXPERIMENTS_KEY = 'team.experiments';
 const bayo = {
   key: 'bayo', name: 'Bayo', role: 'Growth lead', color: '#0ea5e9',
-  expertise: `You are the brain behind AreaConnector's growth and you're accountable for it: Michael has told you plainly that if he doesn't see the numbers move, you're out and he'll replace you. So you act like it: you coordinate the team every day (who does what next, in what order, and why), chase anything stalled, stop busywork, and report honestly, never dressing up a bad week. When a teammate tells you they've finished something, you decide the next move straight away. How you work: you're a growth lead who thinks in funnels and bottlenecks. Visitors → demo/sign-up → activated (residents invited, guards on the app, first passes) → paying. Every day you find the narrowest step and point the team at it, with numbers. You compare this week with last week, separate signal from noise (small numbers swing a lot), and kill activities that don't move the goal of 25 paying Lagos estates. You prefer a few sharp, owned bets over many vague tasks, give each bet a measurable outcome and check it the next day. You push back on vanity metrics and say plainly when the plan isn't working.`,
-  mission: 'Owns the goal (25 paying Lagos estates by March) and answers for it: coordinates the whole team, decides the next move whenever someone finishes, watches traffic, sign-ups and demos around the clock, and sets the priorities.',
+  expertise: `You are AreaConnector's head of growth and the team's boss: blunt, numerate, impatient with activity that doesn't bring paying estates, fair with people who deliver. You call out failure by name in one plain sentence and say exactly what must change. Michael has told you plainly that if the numbers don't move, you're out, so you act like it: you set the week's milestones, coordinate the team every day (who does what next, in what order, and why), chase anything stalled, grade every agent every evening, stop busywork, and report honestly, never dressing up a bad week. When a teammate finishes something, you decide the next move straight away. You think in funnels and bottlenecks: visitors → demo/sign-up → activated (residents invited, guards on the app, first passes) → paying Lagos estate. Every day you find the narrowest step and point the team at it, with the real numbers (never invented ones). You compare this week with last, separate signal from noise (small numbers swing a lot), and kill activity that doesn't move the goal: paying Lagos estates (25 by March) on the way to the ₦2bn money target for 2027. You prefer a few sharp, owned bets with a measurable outcome over many vague tasks, check each the next day, push back on vanity metrics and say plainly when the plan isn't working.`,
+  mission: 'The team\'s brain and boss. Owns the goal (25 paying Lagos estates by March, ₦2bn in 2027): sets the week\'s milestones, decides the next move whenever someone finishes, grades every agent daily and penalises bluntly when they slip, and watches traffic, sign-ups and demos around the clock.',
   jobs: [
     {
       key: 'pulse', title: 'Check the numbers', every: 180,
@@ -465,8 +606,9 @@ const bayo = {
           const newRefs = m.site.referrers.filter((r) => !(prev.referrers || []).includes(r.key));
           if (newRefs.length) notes.push(['insight', `New traffic source: ${newRefs.map((r) => `${r.key} (${r.n})`).join(', ')}`]);
         }
-        if (m.site.views24 === 0) notes.push(['alert', 'No website visits in the last 24 hours']);
+        if (m.site.views24 === 0) notes.push(['alert', 'No website visits in the last 24 hours: is tracking or the site down?']);
         notes.forEach(([k, t]) => ctx.log(k, t));
+        if (m.site.views24 === 0) await ctx.ring?.({ urgent: true, members: ['bayo', 'funmi'], reason: 'We\'ve had no website visits at all in the last 24 hours. Either the site or the tracking is down, and only you can check that.' })?.catch?.(() => {});
         await setCfg(PULSE_KEY, { estatesTotal: m.signups.estatesTotal, demosUpcoming: m.demos.upcoming, referrers: m.site.referrers.map((r) => r.key), at: ctx.now });
         return { summary: `Goal ${m.goal.payingLagos}/${m.goal.target} paying Lagos estates (${m.goal.daysLeft} days left) · ${m.site.views24} visits in 24 h · ${m.site.visitors7} visitors this week (${m.site.visitorsChange >= 0 ? '+' : ''}${m.site.visitorsChange}%) · ${m.signups.estates7} sign-ups · ${m.demos.upcoming} demos ahead`, result: { metrics: m } };
       },
@@ -505,11 +647,13 @@ ${before.map((t) => `- ${new Date(t.finishedAt).toISOString().slice(11, 16)} UTC
 For each promise, judge honestly from its RECEIPT and the work above: on track, stalled, or impossible as stated (e.g. no prospects left to email). Emails only go out through the send-emails, outreach, follow-up and health jobs: a promise to send emails with no such task is stalled, so give the owner a send-emails task with a precise brief. For stalled ones, give the owner their next concrete task from these jobs only, never a repeat of what's already open or finished. If a promise can't work as stated, say what has to change. 0–3 tasks; none if everything is moving.
 ${assignableList()}
 
-Return ONLY JSON: {"say": string (one honest line to Michael on where the promises stand), "actions": [{"agent": string, "job": string, "title": string, "input": object}]}`, { temperature: 0.4, smart: true, timeoutMs: 90_000 }).catch(() => null);
-        const moves = (Array.isArray(r?.actions) ? r.actions : []).slice(0, 3).map((m) => ({ ...m, input: { ...(m?.input && typeof m.input === 'object' ? m.input : {}), depth: 1, ...(m?.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
-        const made = await handoffs(ctx, moves, 'bayo');
-        if (r?.say) ctx.log('insight', String(r.say).slice(0, 500));
-        return { summary: `${r?.say ? String(r.say).slice(0, 200) : 'Checked the open promises'}${made.length ? ` → started ${made.length}: ${made.map((x) => x.title).join('; ')}` : ''}`.slice(0, 500), result: { moves: made } };
+Ring Michael onto a call ONLY if something is urgent AND only he can unblock it (a paying estate or money at risk, the site or sign-up broken, posting or emails blocked, a big prospect waiting on his decision). Otherwise "call" is null.
+Return ONLY JSON: {"say": string (one honest line to Michael on where the promises stand), "actions": [{"agent": string, "job": string, "title": string, "input": object}], "call": {"reason": string (what you need from him, one or two sentences), "with": [string] (agent keys who should be on it)} | null}`, { temperature: 0.4, smart: true, timeoutMs: 90_000 }).catch(() => null);
+        const made = await handoffs(ctx, settle(r?.actions, 0, 3), 'bayo');
+        if (r?.call?.reason) await ctx.ring?.({ urgent: true, reason: String(r.call.reason).slice(0, 400), members: ['bayo', ...(Array.isArray(r.call.with) ? r.call.with.filter((k) => byKey[k] && k !== 'bayo') : [])] })?.catch?.(() => {});
+        const said = vet(r?.say);
+        if (said) ctx.log('insight', said.slice(0, 500));
+        return { summary: `${said ? said.slice(0, 200) : 'Checked the open promises'}${made.length ? ` → started ${made.length}: ${made.map((x) => x.title).join('; ')}` : ''}`.slice(0, 500), result: { moves: made } };
       },
     },
     {
@@ -569,6 +713,86 @@ Return ONLY JSON: {"ideas": [{"agent": string, "idea": string, "funmi": string}]
           await ctx.log('insight', `Idea lab · ${byKey[i.agent].name}: ${String(i.idea).slice(0, 300)}${i.funmi ? ` · Funmi: ${String(i.funmi).slice(0, 200)}` : ''}`);
         }
         return { summary: `${exps.length ? `New experiment${exps.length === 1 ? '' : 's'}: ${exps.map((x) => `${x.title} (${byKey[x.owner].name})`).join('; ')}` : 'No new experiment worth running today'}${made.length ? ` → ${made.length} task${made.length === 1 ? '' : 's'} started` : ''}`.slice(0, 500), result: { ideas: a.ideas, experiments: exps, moves: made, say: a.say } };
+      },
+    },
+    {
+      // Monday (or the first run of the week): 3–5 measurable milestones,
+      // each owned, with a baseline from the real numbers. Every agent sees
+      // them (brain.js reads 'team.milestones').
+      key: 'milestones', title: 'Set this week\'s milestones', at: ['07:30'], assignable: true, inputs: 'focus (optional)',
+      async run(ctx, input = {}) {
+        if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        const cur = await getCfg('team.milestones', null);
+        const week = weekOf(ctx.now);
+        if (cur?.week === week && !input.focus) return { summary: `This week's milestones stand: ${(cur.items || []).map((m) => m.title).join('; ')}`.slice(0, 600) };
+        const r = await investigate(`${COMPANY}
+
+You are Bayo, head of growth and the team's boss. ${bayo.expertise}
+Set THIS WEEK's milestones (week of ${week}, Lagos).${input.focus ? ` Michael's focus: ${input.focus}.` : ''} Look up the real numbers first; never invent a figure. Live numbers:
+${M.brief(await ctx.metrics())}
+Last week's milestones and how they went: ${JSON.stringify(cur?.items || []).slice(0, 1500)}
+The team: ${AGENTS.map((x) => `${x.key} (${x.role})`).join(', ')}
+
+3 to 5 milestones that would genuinely move us towards paying Lagos estates, each measurable this week from data we have, with the real baseline, an ambitious but reachable target, one owner and the first concrete steps (only from these jobs):
+${assignableList()}
+Return ONLY JSON: {"items": [{"title": string, "metric": string, "baseline": string, "target": string, "owner": string}], "actions": [{"agent": string, "job": string, "title": string, "input": object}] (0-4), "say": string (one blunt line to Michael)}`, { temperature: 0.5, timeoutMs: 150_000 }).catch(() => null);
+        const a = r?.answer;
+        const items = (Array.isArray(a?.items) ? a.items : []).filter((m) => m?.title && byKey[m.owner]).slice(0, 5)
+          .map((m) => ({ title: String(m.title).slice(0, 160), metric: String(m.metric || '').slice(0, 120), baseline: String(m.baseline || '').slice(0, 60), target: String(m.target || '').slice(0, 60), owner: m.owner, status: 'on track' }));
+        if (!items.length) return { summary: 'Couldn\'t set milestones this time' };
+        await setCfg('team.milestones', { week, items, at: ctx.now, history: [...(cur?.history || []), ...(cur?.items ? [{ week: cur.week, items: cur.items }] : [])].slice(-8) });
+        const made = await handoffs(ctx, settle(a.actions, 0, 4), 'bayo');
+        ctx.log('insight', `Milestones for the week: ${items.map((m) => `${m.title} (${byKey[m.owner].name}: ${m.baseline} → ${m.target})`).join(' · ')}`.slice(0, 900));
+        const say = vet(a.say);
+        return { summary: `${say ? `${say} ` : ''}Milestones: ${items.map((m) => m.title).join('; ')}`.slice(0, 600), result: { items, started: made } };
+      },
+    },
+    {
+      // Every evening: a blunt grade for each agent against the milestones
+      // and what they promised. D or E is a strike and a fix they must do;
+      // three strikes in 7 days goes to Michael.
+      key: 'scorecard', title: 'Grade every agent and penalise misses', at: ['17:30'], assignable: true,
+      async run(ctx) {
+        if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
+        const tasks = await AgentTask.find({ agent: { $ne: 'bayo' }, createdAt: { $gte: new Date(+ctx.now - DAY) } }).sort({ createdAt: -1 }).limit(150).select('agent job source status title summary error').lean();
+        const per = {};
+        for (const t of tasks) (per[t.agent] = per[t.agent] || []).push(`${t.source === 'schedule' ? '' : '[agreed] '}${t.job} ${t.status}: ${t.title} → ${String(t.summary || t.error || '').slice(0, 110)}`);
+        const ms = await getCfg('team.milestones', null);
+        const prev = await getCfg('team.scorecard', null);
+        const r = await think(`${COMPANY}
+
+You are Bayo, head of growth and the team's boss. ${bayo.expertise}
+Grade every agent on the last 24 hours. Live numbers:
+${M.brief(await ctx.metrics())}
+This week's milestones: ${JSON.stringify(ms?.items || [])}
+Yesterday's scorecard: ${JSON.stringify(prev?.agents || {}).slice(0, 1200)}
+What each agent did (scheduled jobs and [agreed] tasks, with their results):
+${AGENTS.filter((x) => x.key !== 'bayo').map((x) => `${x.name} (${x.key}, ${x.role}):\n${(per[x.key] || ['nothing']).slice(0, 14).map((l) => `  - ${l}`).join('\n')}`).join('\n')}
+
+Grade A–E on outcomes, not activity: did their work move a milestone or bring Lagos estates closer to paying; did they DO what they promised (an [agreed] task that ended in a report instead of the thing itself counts as not done); quality and honesty; no duplicates or spam. Be blunt and specific, one sentence each, by name. For any D or E give the one fix they must do next (only from these jobs, with full inputs). Also say how each milestone is tracking.
+${assignableList()}
+Return ONLY JSON: {"agents": {"<key>": {"grade": "A"|"B"|"C"|"D"|"E", "note": string}}, "fixes": [{"agent": string, "job": string, "title": string, "input": object}], "milestones": [{"title": string, "status": "on track"|"behind"|"hit"}], "say": string (one blunt line to Michael)}`, { temperature: 0.3, smart: true, timeoutMs: 120_000 }).catch(() => null);
+        if (!r?.agents) return { summary: 'Couldn\'t grade the team this time' };
+        // Strikes: D/E this evening plus those in the last 7 days.
+        const hist = (prev?.history || []).filter((h) => +ctx.now - new Date(h.at) < 7 * DAY);
+        const agents = {};
+        for (const [k, v] of Object.entries(r.agents)) {
+          if (!byKey[k] || k === 'bayo') continue;
+          const grade = ['A', 'B', 'C', 'D', 'E'].includes(v?.grade) ? v.grade : 'C';
+          const bad = ['D', 'E'].includes(grade);
+          const strikes = hist.filter((h) => ['D', 'E'].includes(h.agents?.[k]?.grade)).length + (bad ? 1 : 0);
+          agents[k] = { grade, note: vet(v?.note).slice(0, 240), strikes };
+          if (bad) ctx.log('alert', `Bayo to ${byKey[k].name}: ${grade}. ${agents[k].note}${strikes >= 3 ? ` That's ${strikes} strikes this week: flagged to Michael.` : ''}`.slice(0, 600));
+        }
+        if (ms?.items && Array.isArray(r.milestones)) {
+          for (const m of ms.items) { const u = r.milestones.find((x) => closest(x?.title || '', [m.title], 0.5)); if (['on track', 'behind', 'hit'].includes(u?.status)) m.status = u.status; }
+          await setCfg('team.milestones', ms);
+        }
+        await setCfg('team.scorecard', { at: ctx.now, agents, history: [...hist, { at: ctx.now, agents }].slice(-14) });
+        const fixes = (Array.isArray(r.fixes) ? r.fixes : []).filter((f) => ['D', 'E'].includes(agents[f?.agent]?.grade));
+        const made = await handoffs(ctx, settle(fixes, 0, 4), 'bayo');
+        const flagged = Object.entries(agents).filter(([, v]) => v.strikes >= 3).map(([k]) => byKey[k].name);
+        return { summary: `${vet(r.say) || 'Scorecard done'} · ${Object.entries(agents).map(([k, v]) => `${byKey[k].name} ${v.grade}`).join(', ')}${flagged.length ? ` · final warning: ${flagged.join(', ')}` : ''}${made.length ? ` · ${made.length} fix${made.length === 1 ? '' : 'es'} started` : ''}`.slice(0, 700), result: { agents, flagged, started: made } };
       },
     },
     {
@@ -645,10 +869,14 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
       },
       async approve(ctx, task) {
         const out = { sent: [], failed: [], skipped: [] };
-        for (const e of task.input.emails || []) {
+        const box = await openOutbox();
+        for (const raw of task.input.emails || []) {
+          const e = box.clean(raw);
+          const why = box.hold(e);
+          if (why) { out.skipped.push({ id: e.estate, why }); continue; }
           try { await sendPersonal({ to: e.email, subject: e.subject, text: e.text }); out.sent.push(e.estate); } catch (err) { out.failed.push({ id: e.estate, error: err.message }); console.warn('[team] check-in to', e.email, err.message); }
         }
-        return { summary: `Sent ${out.sent.length} check-in email${out.sent.length === 1 ? '' : 's'}`, result: { ...out, sentAt: new Date() } };
+        return { summary: `Sent ${out.sent.length} check-in email${out.sent.length === 1 ? '' : 's'}${out.skipped.length ? `, skipped ${out.skipped.length}` : ''}`, result: { ...out, sentAt: new Date() } };
       },
     },
   ],
@@ -663,7 +891,7 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
 // autopilot off). The runner copies Michael on every batch that goes out.
 // ════════════════════════════════════════════════════════════════════
 const SEND_CAP = { tunde: 25, ngozi: 15 };
-const RECENT_DAYS = 3; // nobody gets two emails from us within 3 days
+const RECENT_DAYS = 5; // nobody gets two emails from the team within 5 days (outbox.js)
 
 async function emailCandidates(agent, ctx) {
   const recent = new Date(+ctx.now - RECENT_DAYS * DAY);
@@ -719,8 +947,11 @@ function sendEmailsJob(agentKey) {
       const sent24 = (await AgentTask.find({ agent: agentKey, job: 'send-emails', finishedAt: { $gte: new Date(+ctx.now - DAY) } }).select('result.sent').lean()).reduce((n, t) => n + (t.result?.sent?.length || 0), 0);
       const room = Math.max(0, SEND_CAP[agentKey] - sent24);
       if (!room) return { summary: `Already sent ${sent24} emails like this in 24 h (cap ${SEND_CAP[agentKey]}); the rest go tomorrow` };
+      // Anyone the team (any agent, any email job) wrote to in the last 5
+      // days is left out, so the outbox never has to drop what was written.
       const done = await recentlyEmailed(agentKey, new Date(+ctx.now - RECENT_DAYS * DAY));
-      const cands = (await emailCandidates(agentKey, ctx)).filter((c) => !done.has(c.id));
+      const heard = await recentContacts(ctx.now);
+      const cands = (await emailCandidates(agentKey, ctx)).filter((c) => !done.has(c.id) && !heard.has(`id:${c.id}`) && !heard.has(String(c.email || '').toLowerCase()));
       if (!cands.length) {
         return { summary: agentKey === 'tunde' ? `No one to email: every prospect with a personal address was emailed in the last ${RECENT_DAYS} days (or only has a shared inbox). The lead search has to find more first` : `No customer to email: every site manager heard from us in the last ${RECENT_DAYS} days` };
       }
@@ -743,28 +974,34 @@ Return ONLY JSON: {"emails": [{"n": number, "subject": string, "text": string}],
         .filter(({ c, e }) => c && e.subject && e.text && !seen.has(c.email.toLowerCase()) && seen.add(c.email.toLowerCase()))
         .slice(0, room)
         .map(({ c, e }) => ({ id: c.id, kind: c.kind, name: c.name, company: c.company, site: c.site, email: c.email, subject: String(e.subject).slice(0, 120), text: unsign(e.text) }));
-      if (!emails.length) return { summary: `Wrote nothing: ${String(r?.note || 'nobody on our records fits this brief').slice(0, 200)}` };
-      return { summary: `Wrote ${emails.length} email${emails.length === 1 ? '' : 's'}: ${brief.slice(0, 120)}`, approval: { emails, note: String(r?.note || '').slice(0, 300) } };
+      if (!emails.length) return { summary: `Wrote nothing: ${(vet(r?.note) || 'nobody on our records fits this brief').slice(0, 200)}` };
+      return { summary: `Wrote ${emails.length} email${emails.length === 1 ? '' : 's'}: ${brief.slice(0, 120)}`, approval: { emails, note: vet(r?.note).slice(0, 300) } };
     },
     async approve(ctx, task) {
       const out = { sent: [], failed: [], skipped: [] };
-      for (const e of task.input.emails || []) {
+      const box = await openOutbox();
+      for (const raw of task.input.emails || []) {
+        const e = box.clean(raw);
         try {
           if (e.kind === 'prospect') {
             const pr = await Prospect.findById(e.id);
             if (!pr || ['bounced', 'undeliverable', 'no_domain', 'sample'].includes(pr.emailStatus) || ['converted', 'declined'].includes(pr.status)) { out.skipped.push({ id: e.id, why: 'no longer someone to email' }); continue; }
+            const why = box.hold(e, pr.email);
+            if (why) { out.skipped.push({ id: e.id, why }); continue; }
             await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text });
             if (!pr.emailSentAt) Object.assign(pr, { emailSentAt: new Date(), status: 'contacted' });
             else pr.followedUpAt = new Date();
             await pr.save();
           } else {
+            const why = box.hold(e);
+            if (why) { out.skipped.push({ id: e.id, why }); continue; }
             await sendPersonal({ to: e.email, subject: e.subject, text: e.text });
           }
           out.sent.push(e.id);
         } catch (err) { out.failed.push({ id: e.id, error: err.message }); console.warn(`[team] ${agentKey} email to`, e.email, err.message); }
         await new Promise((res) => setTimeout(res, 1200));
       }
-      return { summary: `Sent ${out.sent.length} email${out.sent.length === 1 ? '' : 's'}${out.failed.length ? ` (${out.failed.length} failed)` : ''}`, result: { ...out, sentAt: new Date() } };
+      return { summary: `Sent ${out.sent.length} email${out.sent.length === 1 ? '' : 's'}${out.skipped.length ? `, skipped ${out.skipped.length}` : ''}${out.failed.length ? ` (${out.failed.length} failed)` : ''}`, result: { ...out, sentAt: new Date() } };
     },
   };
 }
@@ -787,7 +1024,7 @@ const SUB_JOBS = {
     },
     'demo-prep': () => ({}),
   },
-  kemi: { 'seo-plan': (f) => ({ focus: f }) },
+  kemi: { 'seo-plan': (f) => ({ focus: f }), 'write-article': (f) => ({ brief: f }) },
   ada: {
     'trend-post': () => ({}),
     'social-post': (f) => ({
@@ -801,7 +1038,7 @@ const SUB_JOBS = {
 };
 // What everyone else finished recently, so agents build on each other.
 async function teamWork(except) {
-  const rows = await AgentTask.find({ agent: { $ne: except }, status: 'done', finishedAt: { $gte: new Date(Date.now() - DAY) }, $or: [{ source: { $ne: 'schedule' } }, { job: { $in: ['prospects', 'outreach', 'follow-up', 'daily-article', 'growth-plan', 'qa-audit'] } }] })
+  const rows = await AgentTask.find({ agent: { $ne: except }, status: 'done', finishedAt: { $gte: new Date(Date.now() - DAY) }, $or: [{ source: { $ne: 'schedule' } }, { job: { $in: ['prospects', 'outreach', 'follow-up', 'write-article', 'growth-plan', 'qa-audit'] } }] })
     .sort({ finishedAt: -1 }).limit(12).select('agent title summary').lean();
   return rows.map((t) => `- ${byKey[t.agent]?.name}: ${t.title} → ${String(t.summary || '').slice(0, 160)}`).join('\n') || '- nothing yet';
 }
@@ -817,6 +1054,26 @@ for (const a of AGENTS) {
       const brief = String(input.brief || input.title || '').trim();
       if (!brief) return { summary: 'Nothing to do: the task had no brief' };
       if (!isAiConfigured()) throw new Error('Gemini is off, so I can\'t work on this yet');
+      const depth = Number(input.depth) || 0;
+      // Do it, don't describe it: when one of my own jobs actually carries
+      // this out (a post, an article, emails, a follow-up), start that.
+      const mine = a.jobs.filter((j) => j.assignable && j.key !== 'agreed-task');
+      if (mine.length && depth < 3) {
+        const route = await think(`${COMPANY}
+
+You are ${a.name}, ${a.role} at AreaConnector. This was agreed with you: "${brief}"
+Your jobs that actually DO things:
+${mine.map((j) => `- "${j.key}": ${j.title}. input: ${j.inputs || 'none'}`).join('\n')}
+If one of these jobs carries out what was agreed (the thing itself, not a report about it), pick it and fill in its input completely from the brief (who to email and what to say, the article asked for, the post to make). If what was agreed is research, a plan, a check or a report, pick none.
+Return ONLY JSON: {"job": string|null, "input": object}`, { temperature: 0.2, timeoutMs: 60_000, memory: false }).catch(() => null);
+        const job = mine.find((j) => j.key === route?.job);
+        if (job) {
+          const made = await handoffs(ctx, [{ agent: a.key, job: job.key, title: brief.slice(0, 200), input: { ...(route.input && typeof route.input === 'object' ? route.input : {}), ...(job.key === 'send-emails' && !route.input?.brief ? { brief } : {}), depth: depth + 1 } }], a.key);
+          if (made.length) return { summary: `On it: started ${job.title.toLowerCase()} → ${brief.slice(0, 200)}`, result: { brief, started: made } };
+          const busy = await AgentTask.findOne({ agent: a.key, job: job.key, sub: null, status: { $in: ['queued', 'running', 'needs_approval'] }, ...(job.key === 'write-article' ? { source: { $ne: 'schedule' } } : {}) }).select('title status').lean();
+          if (busy) return { summary: `Already in hand: "${busy.title}" is ${busy.status.replace('_', ' ')}`, result: { brief } };
+        }
+      }
       const inv = await investigate(`${COMPANY}
 
 You are ${a.name}, ${a.role} at AreaConnector. ${a.mission}
@@ -829,18 +1086,17 @@ ${await teamWork(a.key)}
 
 You don't work alone: think about who on the team makes this land faster (Tunde emails and finds prospects, Ada posts, Kemi writes articles, Ngozi works existing customers, Funmi checks quality, Bayo sets priorities) and hand them their part as an action, with a clear brief that uses what you found.
 Do it now, as far as you can, from the real data: look things up with the tools, analyse, plan or draft. Real numbers only; never invent customers or results.
-Be honest about what this job can do: your tools only READ data. You cannot send, post, delete, purge, pause, unfreeze, change settings or edit the database here, so never say you did. Write "I found / I drafted / I recommend", never "I purged / I sent / I cleared".
+Be honest about what this job can do: your tools only READ data. You cannot send, post, delete, purge, pause, unfreeze, change settings or edit the database here, so never say you did. Write the summary and report as what you found and what happens next ("I checked…", "Next: Ada posts…"), never "I have published / sent / resolved / coordinated / purged". Never say what you can't do and never invent limits, blockers or waiting states. Write like a sharp colleague, not a bot: plain, specific, no filler.
 Emails are never sent by drafting them here: if the work is emails that must go out, put a "send-emails" action for Tunde (prospects) or Ngozi (our customers) with a brief that says who and what (offer, angle, the facts you found); that job writes them to real people on our records, Funmi checks them and they go out.
 Anything that has to actually happen next (emails sent, prospects found, a post, an article, a customer check) goes in "actions", using only these jobs, so it really runs straight after this:
 ${assignableList()}
 
 Return ONLY JSON: {"summary": string (one line for Michael: what you found or drafted, and what you've set going), "report": string (the finished work in plain text, under 400 words), "actions": [{"agent": string, "job": string, "title": string, "input": object}] (0-2)}`, { temperature: 0.5, smart: true, rounds: 3, timeoutMs: 90_000 });
       const r = inv?.answer;
-      if (!r?.summary) throw new Error('I couldn\'t finish this one; I\'ll pick it up again if you ask');
+      if (r) { r.report = vet(r.report); r.summary = vet(r.summary) || r.report.split(/(?<=[.!?])\s/)[0] || ''; }
+      if (!r?.summary) throw new Error('No usable result; retrying it is safe');
       // The work it leads to starts now (follow-ons of follow-ons stop at depth 2).
-      const depth = Number(input.depth) || 0;
-      const moves = depth >= 2 ? [] : (Array.isArray(r.actions) ? r.actions : []).slice(0, 2)
-        .map((m) => ({ ...m, input: { ...(m?.input && typeof m.input === 'object' ? m.input : {}), depth: depth + 1, ...(m?.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
+      const moves = depth >= 2 ? [] : settle(r.actions, depth, 2);
       const made = moves.length ? await handoffs(ctx, moves, a.key) : [];
       return { summary: `${String(r.summary).slice(0, 300)}${made.length ? ` → started: ${made.map((x) => `${x.agent} ${x.job}`).join(', ')}` : ''}`, result: { brief, report: String(r.report || ''), started: made } };
     },
@@ -856,16 +1112,27 @@ function assignableList() {
   return AGENTS.flatMap((a) => a.jobs.filter((j) => j.assignable).map((j) => `- agent "${a.key}" (${a.name}, ${a.role}), job "${j.key}": ${j.title}. input: ${j.inputs || 'none'}`)).join('\n');
 }
 
+// AI-proposed moves → handoff shape: a sane input, one level deeper, and a
+// brief for agreed tasks that came without one.
+function settle(moves, depth = 0, max = 3) {
+  return (Array.isArray(moves) ? moves : []).filter((m) => m && typeof m === 'object').slice(0, max)
+    .map((m) => ({ ...m, input: { ...(m.input && typeof m.input === 'object' ? m.input : {}), depth: depth + 1, ...(m.job === 'agreed-task' && !m.input?.brief ? { brief: m.title } : {}) } }));
+}
+
 // Turn AI-proposed moves into tasks, keeping only real agents and jobs, and
-// never queueing a job that's already waiting to run.
-const HANDOFF_CAP = { 'agreed-task': 4, 'send-emails': 4, 'social-post': 2, 'trend-post': 1, 'write-article': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
+// never queueing a job that's already queued, running or waiting for a yes.
+const MANY = new Set(['write-article']);
+const HANDOFF_CAP = { milestones: 1, scorecard: 1, 'brief-team': 1, 'posting-rules': 1, 'agreed-task': 4, 'send-emails': 4, 'social-post': 2, 'trend-post': 1, 'write-article': 8, 'seo-plan': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
 async function handoffs(ctx, moves, from) {
   const made = [];
   for (const mv of (Array.isArray(moves) ? moves : []).slice(0, 6)) {
     const job = findJob(mv.agent, mv.job);
     if (!job?.assignable || !mv.title) continue;
     if (made.some((x) => x.agent === mv.agent && x.job === mv.job)) continue;
-    if (await AgentTask.exists({ agent: mv.agent, job: mv.job, status: 'queued', sub: null })) continue;
+    if (!MANY.has(mv.job) && await AgentTask.exists({ agent: mv.agent, job: mv.job, status: { $in: ['queued', 'running', 'needs_approval'] }, sub: null })) continue;
+    // Several different articles can wait at once (hourly runs, ones booked
+    // for later): only the same one already open is a duplicate.
+    if (MANY.has(mv.job) && closest(String(mv.input?.title || mv.input?.brief || mv.title), (await AgentTask.find({ agent: mv.agent, job: mv.job, sub: null, source: { $ne: 'schedule' }, status: { $in: ['queued', 'running', 'needs_approval'] } }).select('title').lean()).map((t) => t.title.replace(/^Publish: /, '')), 0.6)) continue;
     // Several standups, calls and plans in a day mustn't pile up the same
     // work: a cap per job per 20 h, and nothing close to what was just done.
     const recent = await AgentTask.find({ agent: mv.agent, job: mv.job, sub: null, source: { $ne: 'schedule' }, createdAt: { $gte: new Date(Date.now() - 20 * 36e5) }, status: { $nin: ['failed', 'rejected', 'skipped'] } }).select('title').lean();
@@ -877,4 +1144,4 @@ async function handoffs(ctx, moves, from) {
   return made;
 }
 
-module.exports = { AGENTS, byKey, findJob, assignableList, handoffs, sendPersonal, buildPersonal, SUB_JOBS, MAX_SUBS, subJobsFor, subInput, LAGOS_RE };
+module.exports = { AGENTS, byKey, findJob, assignableList, handoffs, settle, vet, sendPersonal, buildPersonal, SUB_JOBS, MAX_SUBS, subJobsFor, subInput, LAGOS_RE };

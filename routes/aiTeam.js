@@ -400,13 +400,46 @@ router.delete('/memory/:index', async (req, res) => {
 // ── The live standup call ───────────────────────────────────────────
 const Call = require('../services/team/call');
 const TeamCall = require('../models/TeamCall');
+const { lineAudio, prewarm } = require('../services/team/voice');
 const teamCtx = () => ({ log: R.log, handoff: R.handoff, emit: R.emit, settings: R.getSettings() });
+
+// What the team's work produced: emails and what became of them, prospects,
+// demos and sign-ups, posts, articles, speed per agent.
+router.get('/results', async (req, res) => {
+  try { res.set('Cache-Control', 'no-store').json(await require('../services/team/results').results(Math.min(90, Math.max(1, Number(req.query.days) || 7)))); } catch (err) { fail(res, err); }
+});
 
 router.get('/calls', async (req, res) => {
   try {
-    const rows = await TeamCall.find({}).sort({ createdAt: -1 }).limit(20).select('status headline startedBy members createdAt endedAt proposals transcript decisions').lean();
+    const rows = await TeamCall.find({}).sort({ createdAt: -1 }).limit(20).select('status headline topic startedBy calledBy reason members createdAt endedAt proposals transcript decisions').lean();
     res.set('Cache-Control', 'no-store').json({ items: rows.map((c) => ({ ...c, transcript: undefined, lines: c.transcript.length, questions: c.transcript.filter((l) => l.agent === 'you').length, started: c.proposals.filter((p) => p.status === 'started').length, proposals: undefined })) });
   } catch (err) { fail(res, err); }
+});
+// An agent calling Michael (shown anywhere in the admin until he answers).
+router.get('/calls/ringing', async (req, res) => {
+  try {
+    const call = await TeamCall.findOne({ status: 'live', ringing: true }).sort({ createdAt: -1 }).select('calledBy reason urgent topic members createdAt').lean();
+    res.set('Cache-Control', 'no-store').json({ call: call || null });
+  } catch (err) { fail(res, err); }
+});
+router.post('/calls/:id/answer', async (req, res) => {
+  try { res.json({ call: await Call.answer(req.params.id) }); } catch (err) { fail(res, err); }
+});
+router.post('/calls/:id/decline', async (req, res) => {
+  try { await R.loadSettings(); res.json({ call: await Call.end(req.params.id, teamCtx()) }); } catch (err) { fail(res, err); }
+});
+// One line in that agent's own voice (WAV). Usually ready already: it was
+// started the moment the line was written.
+router.post('/calls/voice', async (req, res) => {
+  try {
+    const { agent, text } = req.body || {};
+    if (!byKey[agent] || !String(text || '').trim()) return res.status(400).json({ message: 'Say who and what' });
+    const { buf, mime } = await lineAudio(agent, String(text));
+    res.set({ 'Content-Type': mime, 'Cache-Control': 'private, max-age=3600' }).send(buf);
+  } catch (err) {
+    console.error('[ai-team] voice', err.message);
+    res.status(502).json({ message: 'Voice unavailable' });
+  }
 });
 router.get('/calls/:id', async (req, res) => {
   try {
@@ -423,7 +456,9 @@ router.post('/calls', async (req, res) => {
     // Rejoin a call from the last hour with the same people.
     const live = req.body?.fresh || req.body?.topic ? null : (await TeamCall.find({ status: 'live', createdAt: { $gte: new Date(Date.now() - 36e5) } }).sort({ createdAt: -1 }).limit(10))
       .find((c) => [...(c.members?.length ? c.members : all)].sort().join() === [...members].sort().join());
-    res.json({ call: live || await Call.start(who(req), members, req.body?.topic), rejoined: Boolean(live) });
+    const call = live || await Call.start(who(req), members, req.body?.topic);
+    if (!live) prewarm(call.transcript);
+    res.json({ call, rejoined: Boolean(live) });
   } catch (err) { fail(res, err); }
 });
 router.post('/calls/:id/say', async (req, res) => {
@@ -431,14 +466,16 @@ router.post('/calls/:id/say', async (req, res) => {
     const text = String(req.body?.text || '').trim();
     if (!text) return res.status(400).json({ message: 'Say something' });
     const out = await Call.reply(req.params.id, text, req.body?.to, teamCtx());
-    res.json({ lines: out.lines, proposals: out.proposals, call: out.call });
+    prewarm(out.lines);
+    res.json({ lines: out.lines, proposals: out.proposals, roster: out.roster || null, call: out.call });
   } catch (err) { fail(res, err); }
 });
 // The chair runs the next part of the meeting.
 router.post('/calls/:id/next', async (req, res) => {
   try {
     const out = await Call.next(req.params.id, teamCtx());
-    res.json({ lines: out.lines, done: out.done, started: out.started || 0, error: out.error, call: out.call });
+    prewarm(out.lines);
+    res.json({ lines: out.lines, done: out.done, wrapped: Boolean(out.wrapped), started: out.started || 0, error: out.error, roster: out.roster || null, call: out.call });
   } catch (err) { fail(res, err); }
 });
 // Michael's voice → text (a WAV recorded in the browser).
@@ -453,7 +490,8 @@ router.post('/calls/transcribe', audioUpload.single('audio'), async (req, res) =
 router.post('/calls/:id/debate', async (req, res) => {
   try {
     const out = await Call.debate(req.params.id, req.body?.topic, teamCtx());
-    res.json({ lines: out.lines, decision: out.decision, proposals: out.proposals, call: out.call });
+    prewarm(out.lines);
+    res.json({ lines: out.lines, decision: out.decision, proposals: out.proposals, roster: null, call: out.call });
   } catch (err) { fail(res, err); }
 });
 router.post('/calls/:id/proposals/:pid', async (req, res) => {
@@ -462,11 +500,22 @@ router.post('/calls/:id/proposals/:pid', async (req, res) => {
 router.post('/calls/:id/members', async (req, res) => {
   try {
     const out = await Call.addMembers(req.params.id, req.body?.add, teamCtx());
+    prewarm(out.lines);
+    res.json({ lines: out.lines, roster: { left: [], joined: [], members: out.call.members }, call: out.call });
+  } catch (err) { fail(res, err); }
+});
+// Pick a finished meeting up again where it stopped.
+router.post('/calls/:id/resume', async (req, res) => {
+  try {
+    await R.loadSettings();
+    const out = await Call.resume(req.params.id, teamCtx());
+    prewarm(out.lines);
     res.json({ lines: out.lines, call: out.call });
   } catch (err) { fail(res, err); }
 });
+// Ends at once; the write-up happens afterwards.
 router.post('/calls/:id/end', async (req, res) => {
-  try { res.json({ call: await Call.end(req.params.id, teamCtx(), { quiet: Boolean(req.body?.quiet) }) }); } catch (err) { fail(res, err); }
+  try { await R.loadSettings(); res.json({ call: await Call.end(req.params.id, teamCtx()) }); } catch (err) { fail(res, err); }
 });
 
 router.patch('/settings', async (req, res) => {

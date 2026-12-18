@@ -36,9 +36,11 @@
 // posts a day, a night-time burst of 10 posts minutes apart, and 7 publish
 // attempts against a blocked account). Every post, scheduled, Michael's
 // "Post now" or Ada's, goes through postingGuard():
-//   - at most MAX_PER_DAY (4) posts a Lagos day,
-//   - at least MIN_GAP_HOURS (2) between two posts,
-//   - nothing between 22:30 and 07:00 Lagos,
+//   - at most maxPerDay (default 4) posts a Lagos day,
+//   - at least minGapHours (default 2) between two posts,
+//   - nothing in the quiet hours (default 22:30–07:00 Lagos),
+//   (these live in AppConfig 'social.rules'; Ada can ask to change them,
+//   only Michael's yes in admin → AI team does: setRules)
 //   - an account-level Instagram error (permissions, restricted, spam, rate
 //     limit) pauses ALL posting: 24h, then 48h, 96h… (max 7 days) on each new
 //     strike. No retries while paused; the admin can resume it.
@@ -826,21 +828,76 @@ async function lastPostedAt() {
   return [r?.postedAt, r?.instagram?.postedAt, r2?.instagram?.postedAt].filter(Boolean).map((d) => new Date(d)).sort((a, b) => b - a)[0] || null;
 }
 
+// ── Posting rules ────────────────────────────────────────────────────
+// The guard's limits live in AppConfig 'social.rules' { maxPerDay,
+// minGapHours, quiet: { from, to }, changedAt, changedBy }. Ada may ASK to
+// change them (team posting-rules job); only Michael's yes changes them. The
+// PLAN's 4 daily slots stay as they are: maxPerDay governs the guard (slots,
+// one-offs, "Post now" and Ada's extras together).
+const RULES_KEY = 'social.rules';
+const DEFAULT_RULES = { maxPerDay: MAX_PER_DAY, minGapHours: MIN_GAP_HOURS, quiet: { ...QUIET } };
+const RULE_LIMITS = { maxPerDay: [1, 12], minGapHours: [1, 8] };
+const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
+let RULES = DEFAULT_RULES;
+let rulesAt = 0;
+
+// Fills gaps from `base` and refuses anything out of bounds (throws).
+function cleanRules(want = {}, base = DEFAULT_RULES) {
+  const out = { maxPerDay: base.maxPerDay, minGapHours: base.minGapHours, quiet: { ...base.quiet } };
+  const n = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
+  const mpd = n(want.maxPerDay), gap = n(want.minGapHours);
+  if (mpd !== null) {
+    if (!Number.isInteger(mpd) || mpd < RULE_LIMITS.maxPerDay[0] || mpd > RULE_LIMITS.maxPerDay[1]) throw new Error(`Posts a day must be a whole number from ${RULE_LIMITS.maxPerDay[0]} to ${RULE_LIMITS.maxPerDay[1]}`);
+    out.maxPerDay = mpd;
+  }
+  if (gap !== null) {
+    if (!Number.isFinite(gap) || gap < RULE_LIMITS.minGapHours[0] || gap > RULE_LIMITS.minGapHours[1]) throw new Error(`The gap between posts must be ${RULE_LIMITS.minGapHours[0]} to ${RULE_LIMITS.minGapHours[1]} hours`);
+    out.minGapHours = Math.round(gap * 4) / 4;
+  }
+  const from = want.quiet?.from ?? want.quietFrom, to = want.quiet?.to ?? want.quietTo;
+  if (from != null && from !== '') { if (!HM.test(from)) throw new Error('Quiet hours start must be HH:MM'); out.quiet.from = from; }
+  if (to != null && to !== '') { if (!HM.test(to)) throw new Error('Quiet hours end must be HH:MM'); out.quiet.to = to; }
+  if (out.quiet.from === out.quiet.to) throw new Error('Quiet hours must start and end at different times');
+  return out;
+}
+
+// Cached for a minute: the guard runs every tick.
+async function loadRules({ fresh = false } = {}) {
+  if (!fresh && Date.now() - rulesAt < 60_000) return RULES;
+  const AppConfig = require('../../models/AppConfig');
+  const v = (await AppConfig.findOne({ key: RULES_KEY }).lean().catch(() => null))?.value;
+  try { RULES = v ? { ...cleanRules(v), changedAt: v.changedAt || null, changedBy: v.changedBy || null } : DEFAULT_RULES; } catch { RULES = DEFAULT_RULES; }
+  rulesAt = Date.now();
+  return RULES;
+}
+async function setRules(next, by = 'Michael') {
+  const AppConfig = require('../../models/AppConfig');
+  const value = { ...cleanRules(next, await loadRules({ fresh: true })), changedAt: new Date(), changedBy: by };
+  await AppConfig.updateOne({ key: RULES_KEY }, { $set: { value } }, { upsert: true });
+  RULES = value;
+  rulesAt = Date.now();
+  return RULES;
+}
+const describeRules = (r = RULES) => `${r.maxPerDay} a day, ${r.minGapHours} h apart, quiet ${r.quiet.from}–${r.quiet.to}`;
+
 // May anything be posted right now? → { ok } or { ok: false, why, until }.
 async function postingGuard(now = new Date()) {
   const p = await getPause();
   if (p.until && new Date(p.until) > now) return { ok: false, paused: true, why: `Posting is paused until ${fmtLagos(new Date(p.until))} after Instagram said: ${p.reason}`, until: new Date(p.until) };
+  const { maxPerDay, minGapHours, quiet } = await loadRules();
   const t = lagosTime(now);
-  if (t >= QUIET.from || t < QUIET.to) {
-    const until = lagosInstant(lagosDate(t >= QUIET.from ? new Date(+now + 12 * 36e5) : now), QUIET.to);
-    return { ok: false, why: `No posting between ${QUIET.from} and ${QUIET.to} Lagos time (night-time bursts look like a bot to Instagram). It can go out from ${fmtLagos(until)}.`, until };
+  // Quiet hours either wrap midnight (22:30–07:00) or sit inside one day.
+  const wraps = quiet.from > quiet.to;
+  if (wraps ? t >= quiet.from || t < quiet.to : t >= quiet.from && t < quiet.to) {
+    const until = lagosInstant(lagosDate(wraps && t >= quiet.from ? new Date(+now + 12 * 36e5) : now), quiet.to);
+    return { ok: false, why: `No posting between ${quiet.from} and ${quiet.to} Lagos time (night-time bursts look like a bot to Instagram). It can go out from ${fmtLagos(until)}.`, until };
   }
   const today = await postedToday(now);
-  if (today >= MAX_PER_DAY) return { ok: false, why: `Already ${today} posts today, and the limit is ${MAX_PER_DAY} a day to keep Instagram happy. Schedule it for tomorrow.`, until: lagosInstant(lagosDate(new Date(+now + 864e5)), QUIET.to) };
+  if (today >= maxPerDay) return { ok: false, why: `Already ${today} posts today, and the limit is ${maxPerDay} a day to keep Instagram happy. Schedule it for tomorrow.`, until: lagosInstant(lagosDate(new Date(+now + 864e5)), quiet.to) };
   const last = await lastPostedAt();
-  if (last && now - last < MIN_GAP_HOURS * 36e5) {
-    const until = new Date(+last + MIN_GAP_HOURS * 36e5);
-    return { ok: false, why: `The last post went out at ${fmtLagos(last)}. Posts must be ${MIN_GAP_HOURS} hours apart, so this can go out from ${fmtLagos(until)}.`, until };
+  if (last && now - last < minGapHours * 36e5) {
+    const until = new Date(+last + minGapHours * 36e5);
+    return { ok: false, why: `The last post went out at ${fmtLagos(last)}. Posts must be ${minGapHours} hours apart, so this can go out from ${fmtLagos(until)}.`, until };
   }
   return { ok: true };
 }
@@ -921,7 +978,7 @@ function startSocialScheduler() {
 }
 
 module.exports = {
-  PLAN, MIN_PER_DAY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET, postingGuard, getPause, pausePosting, resumePosting, isAccountError, getPostsPerDay, setPostsPerDay, loadSettings, postedToday, activePlan,
+  PLAN, MIN_PER_DAY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET, RULE_LIMITS, DEFAULT_RULES, loadRules, setRules, cleanRules, describeRules, postingGuard, getPause, pausePosting, resumePosting, isAccountError, getPostsPerDay, setPostsPerDay, loadSettings, postedToday, activePlan,
   FORMATS, PLATFORMS, THEMES, LAYOUTS, SIZES, DESIGN_FIELDS, isEnabled, anyPlatform, dailySlots, planSlot, upcomingSlots,
   prepareSlot, prepareUpcoming, composePost, clean, fieldsFrom, renderRow, renderLater, redrawPost, publishRow,
   publishFacebook, publishInstagram, platformsFor, runDailySlot, refreshEngagement, pruneOld, startSocialScheduler,

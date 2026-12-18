@@ -138,9 +138,10 @@ router.get('/options', async (req, res) => {
     plan: P.activePlan().map(({ time, kind }) => ({ time, kind })),
     postsPerDay: P.getPostsPerDay(),
     minPerDay: P.MIN_PER_DAY,
-    maxPerDay: P.MAX_PER_DAY,
-    minGapHours: P.MIN_GAP_HOURS,
-    quiet: P.QUIET,
+    // The guard's live rules (AppConfig 'social.rules'); maxSlots is the
+    // most daily slots the plan has (the settings picker's upper bound).
+    ...await P.loadRules().then((r) => ({ maxPerDay: r.maxPerDay, minGapHours: r.minGapHours, quiet: r.quiet, rules: { ...r, text: P.describeRules(r) } })).catch(() => ({ maxPerDay: P.MAX_PER_DAY, minGapHours: P.MIN_GAP_HOURS, quiet: P.QUIET })),
+    maxSlots: P.MAX_PER_DAY,
     pause: await P.getPause().catch(() => null),
     guard: await P.postingGuard().catch(() => null),
     formats: P.FORMATS,

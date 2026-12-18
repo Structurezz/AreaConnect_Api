@@ -10,7 +10,12 @@ const teamCallSchema = new mongoose.Schema({
   topic: String,                         // what Michael called the meeting about
   members: [String],                     // agents on the call (all of them by default)
   chair: String,                         // who runs the meeting (Bayo when he's on it)
-  agenda: [{ title: String, owner: String, done: { type: Boolean, default: false } }],
+  agenda: [{ title: String, owner: String, done: { type: Boolean, default: false }, turns: { type: Number, default: 0 } }],
+  ringing: { type: Boolean, default: false, index: true }, // an agent is calling Michael and he hasn't picked up
+  calledBy: String,                      // the agent who rang him
+  reason: String,                        // why they rang
+  urgent: { type: Boolean, default: false },
+  wrappedAt: Date,                       // the chair finished the agenda and handed back to Michael
   prompts: { debate: [String], ask: [String] }, // quick prompts that follow the conversation (call.js setPrompts)
   transcript: [{
     agent: String,                       // an agent key, or 'you'
