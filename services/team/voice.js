@@ -7,7 +7,17 @@
 const crypto = require('crypto');
 const { record } = require('./usage');
 
-const MODELS = [...new Set([process.env.TEAM_TTS_MODEL, process.env.SOCIAL_TTS_MODEL, 'gemini-2.5-flash-preview-tts'].filter(Boolean))];
+// Fastest first: a line takes ~5 s on the 3.8 models; the 2.5 preview took
+// 30 s+ and left the call silent.
+const MODELS = [...new Set([process.env.TEAM_TTS_MODEL, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-2.5-flash-preview-tts'].filter(Boolean))];
+
+// A line is spoken a sentence or two at a time, so the first words are ready
+// in a second or two instead of waiting for the whole line. The admin's call
+// page splits lines the same way (TeamCall.jsx chunks()).
+const chunks = (text) => (String(text).match(/[^.!?]+[.!?]*\s*/g) || [String(text)]).reduce((acc, x) => {
+  if (acc.length && (acc[acc.length - 1] + x).length < 90) acc[acc.length - 1] += x; else acc.push(x);
+  return acc;
+}, []).map((x) => x.trim()).filter(Boolean);
 
 // Each agent's voice (Gemini prebuilt voices). Only the words are sent: any
 // style instruction in the text gets read aloud.
@@ -43,7 +53,7 @@ async function generate(agent, text) {
   for (const model of MODELS) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(30_000),
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           contents: [{ parts: [{ text }] }],
           generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } },
@@ -80,14 +90,14 @@ function lineAudio(agent, text) {
   return cache.get(k);
 }
 
-// Start making the audio for lines the team just wrote, three at a time, in
+// Start making the audio for lines the team just wrote, four at a time, in
 // the order they'll be spoken.
 function prewarm(lines = []) {
   if (!process.env.GEMINI_API_KEY) return;
-  const todo = (lines || []).filter((l) => l?.agent && l.agent !== 'you' && l.text);
+  const todo = (lines || []).filter((l) => l?.agent && l.agent !== 'you' && l.text).flatMap((l) => chunks(l.text).map((text) => ({ agent: l.agent, text })));
   let i = 0;
   const worker = async () => { while (i < todo.length) { const l = todo[i++]; await lineAudio(l.agent, l.text).catch(() => {}); } };
-  for (let n = 0; n < 3; n++) worker();
+  for (let n = 0; n < 4; n++) worker();
 }
 
-module.exports = { VOICES, lineAudio, prewarm };
+module.exports = { VOICES, chunks, lineAudio, prewarm };
