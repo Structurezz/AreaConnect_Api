@@ -191,6 +191,7 @@ async function publishWithCover(article) {
   if (process.env.NETLIFY_BUILD_HOOK) {
     fetch(process.env.NETLIFY_BUILD_HOOK, { method: 'POST' }).catch((e) => console.error('[blog] landing rebuild hook failed:', e.message));
   }
+  require('./indexNow').submitLater([`/blog/${article.slug}`, '/blog', '/sitemap.xml']);
   return true;
 }
 
