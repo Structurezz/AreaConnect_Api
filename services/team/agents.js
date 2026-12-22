@@ -316,8 +316,14 @@ const tunde = {
       // each outreach run Tunde looks for the decision-maker's own address.
       key: 'direct-emails', title: 'Find decision-makers\' own email addresses', at: ['09:50', '14:50', '19:50'], assignable: true, inputs: 'none',
       async run(ctx) {
-        const todo = (await Prospect.find({ status: 'new', emailSentAt: null, directLookupAt: null, type: { $ne: 'government' } }).sort({ createdAt: -1 }).limit(300).lean())
-          .filter((p) => isGenericEmail(p.email) && realName(p.name) && !SHARED_OK.has(p.type)).slice(0, 10);
+        // Schools, hotels and clinics too when their info@ isn't on Google or
+        // Microsoft mail (those bounce: deliverability.safeInbox).
+        const { safeInbox } = require('./deliverability');
+        const todo = [];
+        for (const p of await Prospect.find({ status: 'new', emailSentAt: null, directLookupAt: null, type: { $ne: 'government' } }).sort({ createdAt: -1 }).limit(300).lean()) {
+          if (todo.length >= 10) break;
+          if (isGenericEmail(p.email) && realName(p.name) && (!SHARED_OK.has(p.type) || !(await safeInbox(p)))) todo.push(p);
+        }
         if (!todo.length) return { summary: 'Every prospect waiting for a pitch has their own email address' };
         // Cheapest and surest first: their own website's pages.
         const LF = require('./leadFinder');
@@ -394,7 +400,7 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
           .filter((p) => realName(p.name) && pitchable(p) && !held.has(String(p._id)) && inTarget(p))
           .sort((a, b) => Number(/lagos/i.test(b.state || '') || LAGOS_RE.test(b.city || '')) - Number(/lagos/i.test(a.state || '') || LAGOS_RE.test(a.city || '')));
         // Only addresses that can receive mail (dead domains are marked and skipped).
-        const list = (await reachable(fresh.slice(0, room + 30))).slice(0, room);
+        const list = (await reachable(fresh.slice(0, room * 3 + 30))).slice(0, room);
         if (!list.length) return { summary: 'No new prospects with an address we can email; Sade\'s next sweep will find more' };
         return {
           summary: `Ready to email ${list.length} new prospect${list.length === 1 ? '' : 's'} the AreaConnector pitch`,
@@ -478,6 +484,8 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
     },
     {
       key: 'demo-prep', title: 'Prepare briefs for upcoming demos', every: 60,
+      // Only when a demo is actually booked in the next 48 h.
+      when: (now) => DemoBooking.exists({ status: 'booked', start: { $gte: now, $lte: new Date(+now + 2 * DAY) } }),
       async run(ctx) {
         const demos = await DemoBooking.find({ status: 'booked', start: { $gte: ctx.now, $lte: new Date(+ctx.now + 2 * DAY) } }).lean();
         const done = new Set((await AgentTask.find({ agent: 'tunde', job: 'demo-prep', 'result.briefs.demo': { $in: demos.map((d) => String(d._id)) } }).select('result').lean())
@@ -511,7 +519,9 @@ const PLAN_LOW = 4; // re-plan only when fewer ideas than this are queued
 const CATEGORIES = ['Guide', 'Security', 'Payments', 'Community', 'Management', 'Product'];
 const SECTORS = ['estate', 'university', 'school', 'hotel', 'industrial', 'hospital'];
 // Every hour through the day; each run publishes one article.
-const WRITE_HOURS = ['08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21'].map((h) => `${h}:05`);
+// Four a day (Michael, 22 Dec 2026: fewer, better articles aimed at buyers;
+// 46 a week brought 4 search visits).
+const WRITE_HOURS = ['08:05', '11:05', '14:05', '17:05'];
 // When an asked-for article goes out: "now" (default), "HH:MM" (Lagos, today
 // or tomorrow if that's passed), "tomorrow HH:MM" or "YYYY-MM-DD HH:MM". Null = now.
 function publishAt(when, now) {
@@ -550,7 +560,8 @@ You are Kemi, AreaConnector's content and SEO marketer. ${kemi.expertise}
 Goal (the plan): articles that rank on Google and bring LAGOS ESTATE decision-makers to area-connector.com: estate and facility managers, residents' association chairmen and excos, property developers, security companies, and residents who'll push their estate to adopt it.
 What's working on the site:
 ${M.brief(m)}
-Search the web for what these people in Lagos actually search for and ask about (estate visitor management, estate security and gatemen, service charge collection and defaulters, estate levies, residents' association management, facility management, estate rules, area-specific issues in Lekki, Ajah, Ikoyi, Magodo, Gbagada…). Pick 8 estate article ideas with clear search intent that we have NOT covered.${await (async () => { const w = (await getCfg('team.marketing.brief', null))?.week; return w ? ` Chidi (marketing manager) set this week's themes; lean towards them where people really search for it: ${w}` : ''; })()}${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles and the ones already queued:
+BUYER INTENT FIRST (Michael, 22 Dec 2026: 227 articles brought 4 search visits a week and no sign-ups). Write for people who are about to choose a tool, not for general reading: searches like "estate management software Nigeria", "estate management app Lagos", "visitor management system for estates", "gate pass app", "service charge collection app", "best app for residents' association", "how to choose estate management software", "<tool or method> vs WhatsApp / paper logbook / spreadsheet", "estate management software price Nigeria", and the same for facility managers and developers. Every idea must be something a person ready to buy would type, where AreaConnector is the natural answer and the article can end with "start the free trial".
+Search the web for what these people in Lagos actually search for (use Google's related searches and "people also ask"). Pick 8 estate article ideas with clear BUYER search intent that we have NOT covered; at most 2 may be informational (security, levies, defaulters) and those must still lead to the product.${await (async () => { const w = (await getCfg('team.marketing.brief', null))?.week; return w ? ` Chidi (marketing manager) set this week's themes; lean towards them where people really search for it: ${w}` : ''; })()}${input.focus ? ` Focus this batch on: ${input.focus}.` : ''} Our existing titles and the ones already queued:
 ${[...titles, ...queued.map((q) => q.title)].map((t) => `- ${t}`).join('\n')}
 Return ONLY JSON: [{"title": string (sentence case, contains the search phrase), "category": "Guide"|"Security"|"Payments"|"Community"|"Management"|"Product", "sector": "estate", "keyword": string, "why": string}]`, { search: true, temperature: 0.6, timeoutMs: 90_000 });
         const known = [...titles, ...queued.map((q) => q.title)];
@@ -586,7 +597,7 @@ Return ONLY JSON: [{"title": string (sentence case, contains the search phrase),
       // Every article's header photo stars our own models (blogImages.js
       // MODELS), cast to suit the article. Older stock photos are replaced a
       // few at a time until none are left; new articles get one when written.
-      key: 'model-photos', title: 'Give articles photos with our models', every: 30,
+      key: 'model-photos', title: 'Give articles photos with our models', at: ['06:30'],
       async run() {
         const { refreshPhotos } = require('../blogWriter');
         const r = await refreshPhotos({ limit: 6 });
@@ -940,6 +951,8 @@ const ngozi = {
   jobs: [
     {
       key: 'new-signups', title: 'Welcome new sign-ups', every: 120,
+      // Only when someone actually signed up since the last window.
+      when: (now) => Estate.exists({ isDemo: { $ne: true }, createdAt: { $gte: new Date(+now - 3 * 36e5) } }),
       async run(ctx) {
         const fresh = await Estate.find({ isDemo: { $ne: true }, createdAt: { $gte: new Date(+ctx.now - 2 * 36e5 - 6e4) } }).select('name site.type').lean();
         fresh.forEach((e) => ctx.log('alert', `🎉 ${e.name} just signed up${e.site?.type ? ` (${e.site.type})` : ''}. I'll check they get set up`));

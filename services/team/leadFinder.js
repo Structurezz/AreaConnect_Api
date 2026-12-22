@@ -108,7 +108,9 @@ Return ONLY a JSON array: [{"company": "", "website": "https://…", "city": "",
     checked.add(domain);
     const people = (Array.isArray(c.people) ? c.people : []).filter((p) => realPerson(p?.name));
     const personal = [...new Set([...onSite, ...people.map((p) => String(p.email || '').toLowerCase())])].filter((e) => e.includes('@') && !isGenericEmail(e));
-    const shared = onSite.find((e) => isGenericEmail(e) && e.endsWith(domain)) || onSite.find(isGenericEmail);
+    // Only the company's own inbox: another domain's info@ on the page (a web
+    // designer's, a template's) isn't theirs.
+    const shared = onSite.find((e) => isGenericEmail(e) && e.endsWith(`@${domain}`));
     const base = { company: String(c.company).slice(0, 150), website: origin, city: String(c.city || area).slice(0, 80) || area, state, sector: channel.sector || 'estate', phone: /0000\s*000|1234\s*567/.test(c.phone || '') ? '' : String(c.phone || '').slice(0, 40), type, status: 'new' };
     const free = async (e) => !taken.has(e) && !(await Prospect.exists({ email: e })) && (taken.add(e), true);
 

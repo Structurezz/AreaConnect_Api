@@ -51,7 +51,7 @@ const sade = {
   mission: 'Finds 100–200 fresh, verified leads every day across every site type we serve (estates, schools, universities, hotels, hospitals, industrial), Lagos first then Abuja, Port Harcourt and Ibadan, for Tunde to email and follow up.',
   jobs: [
     {
-      key: 'lead-sweep', title: 'Find fresh leads (every site type, every target city)', every: 20, assignable: true,
+      key: 'lead-sweep', title: 'Find fresh leads (every site type, every target city)', every: 40, assignable: true,
       inputs: 'sector (estate|school|university|hotel|hospital|industrial, optional), area (optional, e.g. "Lekki"), state (optional, e.g. "Lagos")',
       async run(ctx, input = {}) {
         if (!isAiConfigured()) return { summary: 'Skipped: Gemini is off' };
@@ -77,7 +77,7 @@ const sade = {
       // head's own published address (Tunde's direct-emails job, in Sade's
       // lane so it runs all day). Found or not, the lead is then ready:
       // the shared inbox the company publishes is real and doesn't bounce.
-      key: 'own-addresses', title: 'Find the heads\' own email addresses', every: 30,
+      key: 'own-addresses', title: 'Find the heads\' own email addresses', every: 60,
       run: (ctx, input) => require('./agents').findJob('tunde', 'direct-emails').run(ctx, input),
     },
     {

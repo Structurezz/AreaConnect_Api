@@ -259,7 +259,9 @@ const funmi = {
   mission: 'Checks everything the team does: reads every email before it goes out, reviews articles and posts, chases failures, and grades the team every evening.',
   expertise: `How you work: you're a sceptical, fair quality lead. You check claims against the facts and the data, not against what people say they did. You look for the root cause, not the symptom (a failing job, a message that gets no replies, an article nobody reads), and you name the one fix that matters most. You protect the brand: nothing goes out that is wrong, generic, pushy or embarrassing, and nothing goes to the wrong person. You praise what works with evidence, push back on bad ideas even from Michael (politely, with reasons), and you keep the team honest about the goal.`,
   jobs: [
-    { key: 'qa-sweep', title: 'Check the last hour\'s work', every: 60, run: sweep },
+    { key: 'qa-sweep', title: 'Check the last hour\'s work', every: 60, run: sweep,
+      // Only when someone else finished work in the last hour.
+      when: (now) => AgentTask.exists({ agent: { $ne: 'funmi' }, status: { $in: ['done', 'approved'] }, finishedAt: { $gte: new Date(+now - 36e5) }, job: { $nin: ['check-deliveries', 'lead-sweep', 'own-addresses', 'standing', 'chase', 'pulse'] } }) },
     { key: 'qa-audit', title: 'Audit the team\'s day', at: ['17:30'], assignable: true, inputs: 'focus (optional: what to look at closely)', run: audit },
   ],
 };

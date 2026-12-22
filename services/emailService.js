@@ -1210,6 +1210,11 @@ const getPitchAssets = (sector = 'estate') => {
   }
   return pitchAssets[gif];
 };
+// The images are hosted on the landing site (landing/public/email, same
+// files as assets/email) instead of attached: a 1.4 MB attachment made every
+// pitch look like a heavy promo to spam filters (Michael, 22 Dec 2026).
+const EMAIL_IMG = process.env.EMAIL_IMG_BASE || 'https://area-connector.com/email';
+const img = { logo: `${EMAIL_IMG}/logo.png`, michael: `${EMAIL_IMG}/michael.png`, phone: (sector) => `${EMAIL_IMG}/${PHONE_GIF(sector)}` };
 // The sector recordings are a tall full phone; the estate one is cropped.
 const phoneWidth = (sector, estateWidth) => (PHONE_GIF(sector) === 'areamates-phone.gif' ? estateWidth : 260);
 
@@ -1452,7 +1457,6 @@ const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSecto
     reply_to: REPLY_TO,
     to,
     subject: P.subject(company || 'your site'),
-    attachments: getPitchAssets(sector),
     html: `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light">
@@ -1471,7 +1475,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSecto
 
   <!-- Logo -->
   <table cellpadding="0" cellspacing="0" style="margin:0 0 32px;"><tr>
-    <td style="vertical-align:middle;padding-right:10px;"><img src="cid:ac-logo" width="36" height="36" alt="AreaConnector" style="display:block;border:0;border-radius:9px;"></td>
+    <td style="vertical-align:middle;padding-right:10px;"><img src="${img.logo}" width="36" height="36" alt="AreaConnector" style="display:block;border:0;border-radius:9px;"></td>
     <td style="vertical-align:middle;font-size:18px;font-weight:800;letter-spacing:-0.02em;color:${C.ink};">Area<span style="color:${C.green};">Connector</span></td>
   </tr></table>
 
@@ -1494,7 +1498,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSecto
     </td>
     <td class="stack phone-col" width="320" valign="top" style="width:320px;padding:0;">
       <a href="https://area-connector.com" style="display:inline-block;text-decoration:none;">
-        <img src="cid:ac-phone" width="${phoneWidth(sector, 320)}" alt="AreaMates app for ${org}: visitor passes updating live as guests arrive" style="display:block;border:0;width:${phoneWidth(sector, 320)}px;max-width:100%;height:auto;">
+        <img src="${img.phone(sector)}" width="${phoneWidth(sector, 320)}" alt="AreaMates app for ${org}: visitor passes updating live as guests arrive" style="display:block;border:0;width:${phoneWidth(sector, 320)}px;max-width:100%;height:auto;">
       </a>
       <div style="font-size:12px;color:${C.muted};margin-top:6px;">Live on a ${P.member}’s phone &middot; AreaMates</div>
     </td>
@@ -1530,7 +1534,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSecto
 
   <!-- Sign-off -->
   <table cellpadding="0" cellspacing="0" style="border-top:1px solid ${C.line};padding-top:22px;width:100%;"><tr>
-    <td width="68" valign="top" style="padding-top:22px;"><img src="cid:ac-michael" width="56" height="56" alt="Michael Orizu" style="display:block;border:0;border-radius:50%;"></td>
+    <td width="68" valign="top" style="padding-top:22px;"><img src="${img.michael}" width="56" height="56" alt="Michael Orizu" style="display:block;border:0;border-radius:50%;"></td>
     <td valign="top" style="padding-top:22px;">
       <div style="font-size:15px;line-height:1.6;color:${C.body};">No pressure either way &mdash; thanks for reading.</div>
       <div style="font-size:15px;font-weight:700;color:${C.ink};margin-top:6px;">Michael Orizu</div>
@@ -1575,7 +1579,6 @@ const sendTemplatedEmail = async ({ to, name, company, subject, text, sector: ra
     `<p style="margin:0 0 14px;font-size:16px;line-height:1.7;color:${C.body};">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
   const message = {
     from: FROM(), reply_to: REPLY_TO, to, subject,
-    attachments: getPitchAssets(sector),
     html: `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light">
@@ -1585,7 +1588,7 @@ const sendTemplatedEmail = async ({ to, name, company, subject, text, sector: ra
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(String(text || '').replace(/\s+/g, ' ').slice(0, 120))}</div>
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#FFFFFF;"><tr><td align="left" style="padding:28px 32px 36px;text-align:left;">
   <table cellpadding="0" cellspacing="0" style="margin:0 0 28px;"><tr>
-    <td style="vertical-align:middle;padding-right:10px;"><img src="cid:ac-logo" width="36" height="36" alt="AreaConnector" style="display:block;border:0;border-radius:9px;"></td>
+    <td style="vertical-align:middle;padding-right:10px;"><img src="${img.logo}" width="36" height="36" alt="AreaConnector" style="display:block;border:0;border-radius:9px;"></td>
     <td style="vertical-align:middle;font-size:18px;font-weight:800;letter-spacing:-0.02em;color:${C.ink};">Area<span style="color:${C.green};">Connector</span></td>
   </tr></table>
   <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 26px;"><tr>
@@ -1595,7 +1598,7 @@ const sendTemplatedEmail = async ({ to, name, company, subject, text, sector: ra
     </td>
     <td class="stack phone-col" width="300" valign="top" style="width:300px;padding:0;">
       <a href="https://area-connector.com" style="display:inline-block;text-decoration:none;">
-        <img src="cid:ac-phone" width="${phoneWidth(sector, 300)}" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:${phoneWidth(sector, 300)}px;max-width:100%;height:auto;">
+        <img src="${img.phone(sector)}" width="${phoneWidth(sector, 300)}" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:${phoneWidth(sector, 300)}px;max-width:100%;height:auto;">
       </a>
       <div style="font-size:12px;color:${C.muted};margin-top:6px;">Live on a member’s phone &middot; AreaMates</div>
     </td>
@@ -1605,7 +1608,7 @@ const sendTemplatedEmail = async ({ to, name, company, subject, text, sector: ra
     <td style="padding:0 0 10px;"><a href="${REGISTER}" style="display:inline-block;background:#FFFFFF;color:${C.greenDark};font-size:15px;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:999px;border:1px solid #A7F3D0;">Start free</a></td>
   </tr></table>
   <table cellpadding="0" cellspacing="0" style="border-top:1px solid ${C.line};width:100%;"><tr>
-    <td width="68" valign="top" style="padding-top:22px;"><img src="cid:ac-michael" width="56" height="56" alt="Michael Orizu" style="display:block;border:0;border-radius:50%;"></td>
+    <td width="68" valign="top" style="padding-top:22px;"><img src="${img.michael}" width="56" height="56" alt="Michael Orizu" style="display:block;border:0;border-radius:50%;"></td>
     <td valign="top" style="padding-top:22px;">
       <div style="font-size:15px;font-weight:700;color:${C.ink};">Michael Orizu</div>
       <div style="font-size:13px;color:${C.muted};">Founder, AreaConnector &middot; <a href="mailto:${REPLY_TO}" style="color:${C.greenDark};text-decoration:none;">${REPLY_TO}</a></div>
@@ -1690,7 +1693,6 @@ const sendTrialEndingEmail = async ({ to, managerName, estateName, trialEndsAt, 
     reply_to: REPLY_TO,
     to,
     subject: `How’s ${estateName || 'your estate'} finding AreaConnector? Your trial ends ${endsLine}`,
-    attachments: getPitchAssets(),
     html: `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light">
@@ -1709,7 +1711,7 @@ const sendTrialEndingEmail = async ({ to, managerName, estateName, trialEndsAt, 
 
   <!-- Logo -->
   <table cellpadding="0" cellspacing="0" style="margin:0 0 32px;"><tr>
-    <td style="vertical-align:middle;padding-right:10px;"><img src="cid:ac-logo" width="36" height="36" alt="AreaConnector" style="display:block;border:0;border-radius:9px;"></td>
+    <td style="vertical-align:middle;padding-right:10px;"><img src="${img.logo}" width="36" height="36" alt="AreaConnector" style="display:block;border:0;border-radius:9px;"></td>
     <td style="vertical-align:middle;font-size:18px;font-weight:800;letter-spacing:-0.02em;color:${C.ink};">Area<span style="color:${C.green};">Connector</span></td>
   </tr></table>
 
@@ -1740,7 +1742,7 @@ const sendTrialEndingEmail = async ({ to, managerName, estateName, trialEndsAt, 
     </td>
     <td class="stack phone-col" width="320" valign="top" style="width:320px;padding:0;">
       <a href="https://area-connector.com" style="display:inline-block;text-decoration:none;">
-        <img src="cid:ac-phone" width="320" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:320px;max-width:100%;height:auto;">
+        <img src="${img.phone()}" width="320" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:320px;max-width:100%;height:auto;">
       </a>
       <div style="font-size:12px;color:${C.muted};margin-top:6px;">What your members see &middot; AreaMates</div>
     </td>
@@ -1775,7 +1777,7 @@ const sendTrialEndingEmail = async ({ to, managerName, estateName, trialEndsAt, 
 
   <!-- Sign-off -->
   <table cellpadding="0" cellspacing="0" style="border-top:1px solid ${C.line};padding-top:22px;width:100%;"><tr>
-    <td width="68" valign="top" style="padding-top:22px;"><img src="cid:ac-michael" width="56" height="56" alt="Michael Orizu" style="display:block;border:0;border-radius:50%;"></td>
+    <td width="68" valign="top" style="padding-top:22px;"><img src="${img.michael}" width="56" height="56" alt="Michael Orizu" style="display:block;border:0;border-radius:50%;"></td>
     <td valign="top" style="padding-top:22px;">
       <div style="font-size:15px;line-height:1.6;color:${C.body};">Whatever you decide, thank you for giving us a try.</div>
       <div style="font-size:15px;font-weight:700;color:${C.ink};margin-top:6px;">Michael Orizu</div>

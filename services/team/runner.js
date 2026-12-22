@@ -405,6 +405,9 @@ function nextRuns(now = new Date()) {
 async function claimScheduled(now) {
   for (const r of dueRuns(now)) {
     if (settings.paused?.[r.agent] || busy.has(r.agent)) continue;
+    // A job with nothing to do doesn't run (no empty "checked: nothing" tasks).
+    const j = findJob(r.agent, r.job);
+    if (j?.when && !(await j.when(now).catch(() => true))) continue;
     let task;
     try {
       task = await AgentTask.create({ agent: r.agent, job: r.job, title: r.title, runKey: r.runKey, source: 'schedule', status: 'running', startedAt: now });

@@ -5,10 +5,32 @@
 //                  prospect so they're never emailed again
 //   checkList()    domain check (MX) on prospects not checked yet, and the
 //                  seeded sample prospects marked as such
-//   reachable()    the filter outreach and follow-ups use
+//   reachable()    the filter outreach and follow-ups use. A shared inbox
+//                  (info@, enquiries@…) we've never delivered to is only
+//                  emailed when its mail is on Google or Microsoft: our own
+//                  sends (Dec 2026) bounced 0/19 and 1/14 there, but 10/63 on
+//                  self-hosted / small-host mail and 3/12 on Zoho, where sites
+//                  publish an info@ nobody set up. Those wait for Sade/Tunde
+//                  to find the person's own address.
 
 const Prospect = require('../../models/Prospect');
-const { canReceive } = require('../../utils/emailQuality');
+const dns = require('dns').promises;
+const { canReceive, isGenericEmail } = require('../../utils/emailQuality');
+
+const BIG_MAIL = /(^|\.)(google\.com|googlemail\.com|outlook\.com|protection\.outlook\.com|microsoft\.com)$/i;
+const mxCache = new Map();
+async function bigMail(email) {
+  const domain = String(email || '').split('@')[1]?.toLowerCase();
+  if (!domain) return false;
+  if (!mxCache.has(domain)) {
+    let ok = false;
+    try { ok = (await dns.resolveMx(domain)).some((m) => BIG_MAIL.test(String(m.exchange).replace(/\.$/, ''))); } catch { ok = false; }
+    mxCache.set(domain, ok);
+  }
+  return mxCache.get(domain);
+}
+// Safe to email: delivered before, a personal address, or a shared inbox on Google/Microsoft mail.
+const safeInbox = async (p) => p.emailStatus === 'ok' || !isGenericEmail(p.email) || bigMail(p.email);
 
 const BAD = ['no_domain', 'bounced', 'undeliverable', 'sample'];
 const reachableQuery = { emailStatus: { $nin: BAD } };
@@ -50,10 +72,11 @@ async function reachable(list) {
   const keep = [];
   for (const p of list) {
     if (BAD.includes(p.emailStatus)) continue;
+    if (!(await safeInbox(p))) continue; // risky shared inbox: not now, not marked
     if (await canReceive(p.email)) keep.push(p);
     else await Prospect.updateOne({ _id: p._id || p.id }, { $set: { emailStatus: 'no_domain', emailCheckedAt: new Date() } });
   }
   return keep;
 }
 
-module.exports = { syncResend, checkList, reachable, reachableQuery, BAD };
+module.exports = { syncResend, checkList, reachable, reachableQuery, BAD, safeInbox };
