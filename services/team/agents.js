@@ -1240,6 +1240,14 @@ async function handoffs(ctx, moves, from) {
   for (const mv of (Array.isArray(moves) ? moves : []).slice(0, 6)) {
     const job = findJob(mv.agent, mv.job);
     if (!job?.assignable || !mv.title) continue;
+    // Ranks move only on Michael's word (calls, his own tasks) or Emeka's.
+    if (mv.job === 'set-rank' && !['emeka', 'standup', 'you'].includes(from)) continue;
+    // Several people can be moved at once: no caps or look-alike checks.
+    if (mv.job === 'set-rank') {
+      const t = await ctx.handoff(mv.agent, mv.job, String(mv.title).slice(0, 200), mv.input && typeof mv.input === 'object' ? mv.input : {}, from);
+      made.push({ agent: mv.agent, job: mv.job, title: t.title, task: t._id });
+      continue;
+    }
     if (made.some((x) => x.agent === mv.agent && x.job === mv.job)) continue;
     if (!MANY.has(mv.job) && await AgentTask.exists({ agent: mv.agent, job: mv.job, status: { $in: ['queued', 'running', 'needs_approval'] }, sub: null })) continue;
     // Several different articles can wait at once (hourly runs, ones booked

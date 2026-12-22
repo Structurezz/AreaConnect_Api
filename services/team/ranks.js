@@ -127,6 +127,38 @@ const emeka = {
   mission: `Ranks the team on sign-ups every evening (Novice → ${RANKS[RANKS.length - 1]}): promotes whoever brought sign-ups, demotes whoever didn't, critiques everyone and orders the moves most likely to bring sign-ups tomorrow.`,
   jobs: [
     {
+      // Michael's (or Emeka's own) order to move someone: this really
+      // changes the saved rank, it doesn't just talk about it. Only Michael
+      // (calls, Give a task) and Emeka himself can start it (agents.handoffs).
+      key: 'set-rank', title: 'Promote or demote an agent (changes their saved rank now)', assignable: true,
+      inputs: `{"agent": "${RANKED.join('|')}", "to": "${RANKS.join('|')} (the new rank), or leave out and give by", "by": "number of ranks to move, e.g. 1 or -1", "reason": "why, in one line", "condition": "optional: what they must deliver to keep it, e.g. 'paying sign-ups today'"}`,
+      async run(ctx, input = {}) {
+        const { byKey } = require('./agents');
+        const r = await load();
+        // Accept a name ("Tunde") as well as a key, and a rank name in any case.
+        const who = RANKED.find((k) => k === String(input.agent || '').toLowerCase() || byKey[k].name.toLowerCase() === String(input.agent || '').toLowerCase());
+        if (!who) throw new Error(`Which agent? "${input.agent || ''}" isn't one of ${RANKED.join(', ')}`);
+        const a = r.agents[who];
+        const named = RANKS.findIndex((n) => n.toLowerCase() === String(input.to || '').trim().toLowerCase());
+        const by = Math.round(Number(input.by) || 0);
+        if (named < 0 && !by) throw new Error(`No rank given: say "to" (${RANKS.join(', ')}) or "by" (+1 / -1)`);
+        const to = Math.max(0, Math.min(RANKS.length - 1, named >= 0 ? named : a.rank + by));
+        if (to === a.rank) return { summary: `${byKey[who].name} is already ${RANKS[to]}: no change`, result: { agent: who, rank: RANKS[to] } };
+        const from = a.rank;
+        const reason = String(input.reason || '').slice(0, 200);
+        const condition = String(input.condition || '').slice(0, 200);
+        a.history = [...(a.history || []), { at: ctx.now, from, to, by: 'order', reason, ...(condition ? { condition } : {}) }].slice(-30);
+        a.rank = to;
+        a.best = Math.max(a.best || 0, to);
+        if (condition) a.note = `On notice: ${condition}`.slice(0, 300);
+        await setCfg(KEY, { ...r, agents: r.agents });
+        cache.at = 0;
+        const moved = to > from ? 'promoted' : 'demoted';
+        ctx.log(to > from ? 'insight' : 'alert', `Emeka: ${byKey[who].name} ${moved} ${RANKS[from]} → ${RANKS[to]}${reason ? `. ${reason}` : ''}${condition ? ` On notice: ${condition}.` : ''}`.slice(0, 600));
+        return { summary: `${byKey[who].name} ${moved}: ${RANKS[from]} → ${RANKS[to]}${condition ? ` (on notice: ${condition})` : ''}`, result: { agent: who, from: RANKS[from], to: RANKS[to], reason, condition } };
+      },
+    },
+    {
       key: 'standing', title: 'Mid-day standing check: who is heading for demotion', at: ['13:00', '17:00'], assignable: true,
       async run(ctx) {
         const r = await load();
