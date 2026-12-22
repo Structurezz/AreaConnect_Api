@@ -55,6 +55,9 @@ async function reviewEmails(task, settings = {}) {
     else if (seen.has(addr)) flag(e, 'Same person twice in this batch');
     else if (recent.has(addr)) flag(e, 'Already emailed recently');
     else if (/\.gov(\.ng)?$/i.test(addr)) flag(e, 'Government address: not part of the plan');
+    // Michael (22 Dec 2026): estate wording must never reach a school, hotel,
+    // hospital, university or factory.
+    else if (e.sector && e.sector !== 'estate' && /\b(estates?|residents?|service charges?|levies|dues)\b/i.test(`${e.subject || ''} ${e.text || ''}`)) flag(e, `Estate wording in an email to a ${e.sector}`);
     // sharedOk: a school/hotel/clinic inbox the head reads, or a company whose
     // head has no published address of their own (agents.js pitchable).
     else if (!toCustomers && isGenericEmail(addr) && !e.sharedOk) flag(e, `${addr.split('@')[0]}@ is a shared inbox: it would only get a generic reply`);

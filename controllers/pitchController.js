@@ -1,5 +1,5 @@
 const Prospect = require('../models/Prospect');
-const { sendPitchEmail } = require('../services/emailService');
+const { sendPitchEmail, prospectSector } = require('../services/emailService');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { ZONES, STATES, LEAD_TYPES, ROLES, stateForCity, findState } = require('../utils/nigeriaLeadSearch');
 
@@ -210,6 +210,7 @@ exports.sendPitchEmails = async (req, res) => {
           title:   prospect.title,
           company: prospect.company,
           city:    prospect.city,
+          sector:  prospectSector(prospect),
         });
 
         if (result?.skipped) {

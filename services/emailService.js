@@ -1208,7 +1208,180 @@ const getPitchAssets = () => {
 
 // preview: true returns the message ({ subject, html, attachments… }) without
 // sending it, for admin → AI team's email previews.
-const sendPitchEmail = async ({ to, name, title, company, city, preview = false }) => {
+// ── What the pitch says, per kind of site ────────────────────────────────
+// Michael (22 Dec 2026): Tunde must never send the estate pitch to a school,
+// hotel, hospital, university or factory. Each prospect's `sector` picks its
+// own story, pains, apps wording and price line; only the look is shared.
+const PITCH_SECTORS = {
+  estate: {
+    subject: (o) => `A calmer evening at ${o}`,
+    preheader: 'Visitor passes, dues and notices — quietly handled. One question inside, one tap to answer.',
+    headline: 'Your whole estate, quietly taken care of.',
+    intro: (org, where) => `We help estates like ${org}${where} run the gate, dues and resident updates from one place &mdash; so evenings are a little calmer for everyone.`,
+    dayTitle: 'An ordinary evening, handled',
+    timeline: [
+      ['6:28 PM', 'indigo', 'Ada creates a visitor pass', 'Tunde gets a 6-digit code by SMS.'],
+      ['6:31 PM', 'green', 'Gate 2 verifies the code', 'The guard checks it in seconds — no phone calls, no paper log.'],
+      ['6:31 PM', '#0EA5E9', 'Ada gets a ping', '“Tunde Adeyemi has arrived.”'],
+      ['9:04 PM', '#F59E0B', 'Service charge paid', 'Receipt sent automatically. The manager sees it on the dashboard.'],
+    ],
+    pains: [
+      ['🚪', 'Gate & visitor access', 'Who’s coming in — and did anyone check?'],
+      ['💳', 'Levies & service charges', 'Chasing payments on WhatsApp'],
+      ['📣', 'Keeping everyone informed', 'Notices nobody reads'],
+      ['🛡️', 'Security response', 'Getting help fast when something happens'],
+    ],
+    manager: 'Residents, payments, payouts and reports in one dashboard.',
+    members: 'Residents and their households invite visitors, pay dues and get notices.',
+    member: 'resident',
+  },
+  school: {
+    subject: (o) => `Safer pick-ups at ${o}`,
+    preheader: 'Pick-ups, visitors, fees and parent notices — handled from one place.',
+    headline: 'Every school day, safer at the gate.',
+    intro: (org, where) => `We help schools like ${org}${where} run pick-ups, visitors, fees and parent updates from one place &mdash; so the gate and the school office are a lot calmer.`,
+    dayTitle: 'An ordinary school day, handled',
+    timeline: [
+      ['7:40 AM', 'indigo', 'A parent creates a pick-up pass', 'The named guardian gets a 6-digit code by SMS.'],
+      ['2:05 PM', 'green', 'The gate verifies the code', 'Security confirms who is collecting which child — no guesswork.'],
+      ['2:06 PM', '#0EA5E9', 'The parent gets a ping', '“Mrs Okafor has collected Chidera.”'],
+      ['6:15 PM', '#F59E0B', 'School fees paid', 'Receipt sent automatically. The bursar sees it on the dashboard.'],
+    ],
+    pains: [
+      ['🚸', 'Pick-ups & the gate', 'Who is collecting which child?'],
+      ['💳', 'School fees', 'Chasing parents on WhatsApp'],
+      ['📣', 'Parent communication', 'Circulars nobody reads'],
+      ['🛡️', 'Emergencies', 'Reaching parents and staff fast'],
+    ],
+    manager: 'Students, parents, fees and reports in one dashboard.',
+    members: 'Parents create pick-up passes, pay fees and get school notices.',
+    member: 'parent',
+  },
+  university: {
+    subject: (o) => `Calmer gates and halls at ${o}`,
+    preheader: 'Campus gates, hostel visiting hours and student notices — handled from one place.',
+    headline: 'Your campus gates and halls, quietly handled.',
+    intro: (org, where) => `We help universities like ${org}${where} run the campus gates, hostel visiting and student notices from one place &mdash; so security, porters and wardens all see the same picture.`,
+    dayTitle: 'An ordinary day on campus, handled',
+    timeline: [
+      ['4:10 PM', 'indigo', 'A student registers a visitor', 'The guest gets a 6-digit code by SMS.'],
+      ['4:32 PM', 'green', 'The main gate verifies the code', 'Security checks ID in seconds and sends the guest to the right hall, with directions.'],
+      ['4:40 PM', '#0EA5E9', 'The student gets a ping', '“Your visitor is at the porter’s lodge, Hall 3.”'],
+      ['9:00 PM', '#F59E0B', 'Visiting hours close', 'Late passes stop automatically; the warden sees who is still in.'],
+    ],
+    pains: [
+      ['🚪', 'Campus gates', 'Who is on campus right now?'],
+      ['🏠', 'Hostel visiting hours', 'Enforcing them by hand'],
+      ['📣', 'Student notices', 'Notices nobody reads'],
+      ['🛡️', 'Security response', 'Getting help fast across a big campus'],
+    ],
+    manager: 'Students, halls, gates and reports in one dashboard.',
+    members: 'Students and staff invite visitors and get campus notices.',
+    member: 'student',
+  },
+  hotel: {
+    subject: (o) => `Smoother arrivals at ${o}`,
+    preheader: 'Guest visitors, deliveries and staff shifts — handled from one place.',
+    headline: 'Smoother arrivals, a safer property.',
+    intro: (org, where) => `We help hotels like ${org}${where} handle guest visitors, deliveries and staff shifts from one place &mdash; so the front desk and the gate stay in step.`,
+    dayTitle: 'An ordinary stay, handled',
+    timeline: [
+      ['3:00 PM', 'indigo', 'A guest checks in', 'Their room is linked to the app until check-out.'],
+      ['7:15 PM', 'green', 'The guest invites a visitor', 'The visitor gets a 6-digit code by SMS.'],
+      ['7:42 PM', '#0EA5E9', 'The gate verifies the code', 'Security checks it in seconds — nobody phones the front desk.'],
+      ['Check-out', '#F59E0B', 'Access ends on its own', 'The room is freed and any open visitor passes are cancelled.'],
+    ],
+    pains: [
+      ['🛎️', 'Guest visitors', 'Who is going up to which room?'],
+      ['🚚', 'Deliveries & vehicles', 'Logging everything at the gate'],
+      ['🗓️', 'Staff shifts', 'Who is on duty right now?'],
+      ['🛡️', 'Security response', 'Getting help fast when something happens'],
+    ],
+    manager: 'Rooms, guests, staff and the gate log in one dashboard.',
+    members: 'Guests invite visitors and get updates during their stay.',
+    member: 'guest',
+  },
+  hospital: {
+    subject: (o) => `Calmer visiting hours at ${o}`,
+    preheader: 'Visiting hours, the gate and staff on duty — handled from one place, free for hospitals.',
+    headline: 'Calmer wards, a safer hospital.',
+    intro: (org, where) => `We help hospitals like ${org}${where} manage visiting hours, patient visitors and the gate from one place &mdash; so nurses can focus on patients, not the door.`,
+    dayTitle: 'An ordinary visiting day, handled',
+    timeline: [
+      ['3:50 PM', 'indigo', 'A family books a visit', 'The visitor gets a 6-digit code for the patient’s ward.'],
+      ['4:25 PM', 'green', 'The gate verifies the code', 'Security checks visiting hours and the per-patient limit in seconds.'],
+      ['4:26 PM', '#0EA5E9', 'The ward is told', '“A visitor for bed 12 is on the way.”'],
+      ['8:00 PM', '#F59E0B', 'Visiting hours end', 'New passes stop automatically; the gate log shows who is still in.'],
+    ],
+    pains: [
+      ['🏥', 'Visiting hours', 'Too many visitors at the bedside'],
+      ['🚑', 'Gate & vehicles', 'Ambulances, deliveries and visitors at one gate'],
+      ['🗓️', 'Staff on duty', 'Who is on shift right now?'],
+      ['🛡️', 'Emergency response', 'Getting the right staff there fast'],
+    ],
+    manager: 'Wards, visitors, staff and the gate log in one dashboard.',
+    members: 'Patients’ families book visits; staff see who is coming.',
+    member: 'family member',
+  },
+  industrial: {
+    subject: (o) => `Gate and contractor control at ${o}`,
+    preheader: 'Contractors, inductions, deliveries and shifts — accounted for from one place.',
+    headline: 'Every gate, contractor and shift, accounted for.',
+    intro: (org, where) => `We help sites like ${org}${where} control contractor and supplier access, safety inductions, deliveries and shifts from one place &mdash; so you always know who is on site.`,
+    dayTitle: 'An ordinary shift, handled',
+    timeline: [
+      ['6:45 AM', 'indigo', 'A supervisor books a contractor', 'The contractor gets a 6-digit code by SMS.'],
+      ['7:02 AM', 'green', 'The gate verifies the code', 'The safety induction is accepted before entry — no paper forms.'],
+      ['7:30 AM', '#0EA5E9', 'A supplier truck is logged', 'Vehicle and delivery recorded at the gate.'],
+      ['2:00 PM', '#F59E0B', 'Shift change', 'Gate staff see who is on duty; roll call is one tap.'],
+    ],
+    pains: [
+      ['🦺', 'Contractor access', 'Who is on site — and inducted?'],
+      ['🚚', 'Deliveries & vehicles', 'Paper gate logs'],
+      ['🧑‍🏭', 'Shifts & roll call', 'Accounting for everyone in an emergency'],
+      ['🛡️', 'Incident response', 'Getting the right people there fast'],
+    ],
+    manager: 'Staff, contractors, the gate log and reports in one dashboard.',
+    members: 'Staff and supervisors invite contractors and visitors and get site alerts.',
+    member: 'staff member',
+  },
+};
+
+// The offer and price lines, from the live sector pricing (admin Plans page).
+async function pitchPrice(sector) {
+  const naira = (n) => `&#8358;${Math.round(n).toLocaleString('en-NG')}`;
+  const trial = 'If you’d like to try it, <strong>the first month is free</strong> &mdash; every feature, no card, nothing to cancel.';
+  let S = null;
+  try { S = await require('../utils/sectorPricing').sectors(); } catch { /* fall back to the defaults below */ }
+  const s = S?.[sector];
+  if (sector === 'estate') return { offer: trial, price: `After that, plans start at ${naira(20000)}/month.` };
+  if (sector === 'school') {
+    const t = s?.tiers || [];
+    const free = t.find((x) => !x.monthly), next = t.find((x) => x.monthly);
+    return free
+      ? { offer: `For schools with up to ${(free.maxSize || 300).toLocaleString('en-NG')} students, <strong>AreaConnector is free</strong> &mdash; no card, nothing to cancel. Bigger schools get the first month free.`, price: next ? `Above that, plans start at ${naira(next.monthly)}/month.` : '' }
+      : { offer: trial, price: next ? `After that, plans start at ${naira(next.monthly)}/month.` : '' };
+  }
+  if (sector === 'hospital') {
+    const paid = (s?.tiers || []).find((x) => x.monthly);
+    return paid
+      ? { offer: trial, price: `After that, ${naira(paid.monthly)}/month.` }
+      : { offer: '<strong>AreaConnector is free for hospitals</strong> &mdash; any number of beds, the full feature set, no card.', price: 'No catch: hospitals don’t pay.' };
+  }
+  if (sector === 'university') return { offer: trial, price: `After that, ${naira(s?.perUnitYear ?? 1500)} per student a year (minimum ${naira(s?.minYear ?? 3_000_000)} a year).` };
+  if (sector === 'hotel') return { offer: trial, price: `After that, ${naira(s?.perUnitMonth ?? 1500)} per room a month (minimum ${naira(s?.minMonth ?? 50_000)}).` };
+  if (sector === 'industrial') return { offer: trial, price: `After that, from ${naira(s?.tiers?.[0]?.monthly ?? 500_000)}/month per site.` };
+  return { offer: trial, price: '' };
+}
+
+// A prospect's kind of site: older leads have only `type` (school, hotel…)
+// with sector left at its 'estate' default, so the type wins when it names one.
+const prospectSector = (p) => {
+  const { normType } = require('../utils/siteTypes');
+  return normType(p?.type) === p?.type ? p.type : normType(p?.sector);
+};
+
+const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSector, preview = false }) => {
   if (!process.env.RESEND_API_KEY && !preview) return { skipped: true };
 
   const REPLY_TO  = 'michael@area-connector.com';
@@ -1217,6 +1390,9 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
   const org       = escapeHtml(company || 'your site');
   const where     = city ? ` in ${escapeHtml(city)}` : '';
   const about     = company ? ` (${company})` : '';
+  const sector    = require('../utils/siteTypes').normType(rawSector);
+  const P         = PITCH_SECTORS[sector];
+  const price     = await pitchPrice(sector);
 
   // Tap-to-reply: each option opens a pre-written reply, so answering takes one tap
   const reply = (subject, body) =>
@@ -1224,13 +1400,8 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
 
   const C = { ink: '#0F172A', body: '#475569', muted: '#94A3B8', line: '#E2E8F0', soft: '#F8FAFC', green: '#10B981', greenDark: '#059669', indigo: '#6366F1' };
 
-  // An ordinary evening on AreaConnector — mirrors what the phone animation shows
-  const timeline = [
-    ['6:28 PM', C.indigo, 'Ada creates a visitor pass',     'Tunde gets a 6-digit code by SMS.'],
-    ['6:31 PM', C.green,  'Gate 2 verifies the code',       'The guard checks it in seconds — no phone calls, no paper log.'],
-    ['6:31 PM', '#0EA5E9','Ada gets a ping',                '“Tunde Adeyemi has arrived.”'],
-    ['9:04 PM', '#F59E0B','Service charge paid',            'Receipt sent automatically. The manager sees it on the dashboard.'],
-  ].map(([time, dot, head, text], i, arr) => `
+  // An ordinary day for this kind of site
+  const timeline = P.timeline.map(([time, dot, head, text]) => [time, C[dot] || dot, head, text]).map(([time, dot, head, text], i, arr) => `
         <tr>
           <td width="64" valign="top" style="padding:0 0 ${i === arr.length - 1 ? 0 : 18}px;font-size:12px;font-weight:600;color:${C.muted};white-space:nowrap;">${time}</td>
           <td width="22" valign="top" style="padding:3px 0 0;">
@@ -1242,12 +1413,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
           </td>
         </tr>`).join('');
 
-  const pains = [
-    ['🚪', 'Gate & visitor access',     'Who’s coming in — and did anyone check?'],
-    ['💳', 'Levies & service charges',  'Chasing payments on WhatsApp'],
-    ['📣', 'Keeping everyone informed', 'Notices nobody reads'],
-    ['🛡️', 'Security response',         'Getting help fast when something happens'],
-  ].map(([icon, label, hint]) => `
+  const pains = P.pains.map(([icon, label, hint]) => `
         <td class="stack" width="50%" valign="top" style="padding:0 4px 8px;">
           <a href="${reply(`Re: ${label}${about}`, `Hi Michael,\n\nThe one that costs us the most time is: ${label}.\n\n`)}"
              style="display:block;text-decoration:none;background:#FFFFFF;border:1px solid ${C.line};border-radius:12px;padding:13px 14px;">
@@ -1264,8 +1430,8 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
   const painGrid = `<tr>${pains[0]}${pains[1]}</tr><tr>${pains[2]}${pains[3]}</tr>`;
 
   const apps = [
-    ['Manager portal', C.green,  'Members, payments, payouts and reports in one dashboard.'],
-    ['AreaMates',      C.indigo, 'Residents, students, guests and staff invite visitors, pay bills and get notices.'],
+    ['Manager portal', C.green,  P.manager],
+    ['AreaMates',      C.indigo, P.members],
     ['Guard',          '#F59E0B','Verify a visitor’s code at the gate in seconds.'],
   ].map(([t, color, d]) => `
           <td class="stack" width="33%" valign="top" style="padding:0 20px 18px 0;">
@@ -1278,7 +1444,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
     from: FROM(),
     reply_to: REPLY_TO,
     to,
-    subject: `A calmer evening at ${company || 'your site'}`,
+    subject: P.subject(company || 'your site'),
     attachments: getPitchAssets(),
     html: `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1292,7 +1458,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
   }
 </style></head>
 <body style="margin:0;padding:0;background:#FFFFFF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;color:${C.ink};">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;">Visitor passes, dues and notices — quietly handled. One question inside, one tap to answer.</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;">${P.preheader}</div>
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#FFFFFF;"><tr><td align="left" style="padding:28px 32px 36px;text-align:left;">
 <table width="100%" cellpadding="0" cellspacing="0" style="width:100%;"><tr><td align="left">
 
@@ -1307,16 +1473,15 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
     <td class="stack" valign="top" style="padding:0 32px 0 0;">
       <div style="font-size:12px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:${C.green};margin:0 0 10px;">For ${org}</div>
       <h1 class="hero-h1" style="margin:0 0 16px;font-size:32px;line-height:1.15;font-weight:800;letter-spacing:-0.03em;color:${C.ink};">
-        Your whole estate, quietly taken care of.
+        ${P.headline}
       </h1>
       <p style="margin:0 0 14px;font-size:16px;line-height:1.7;color:${C.body};">Hi ${firstName},</p>
       <p style="margin:0 0 28px;font-size:16px;line-height:1.7;color:${C.body};">
-        I’m Michael, founder of AreaConnector. We help estates like ${org}${where} run the gate, dues and resident
-        updates from one place &mdash; so evenings are a little calmer for everyone.
+        I’m Michael, founder of AreaConnector. ${P.intro(org, where)}
       </p>
 
-      <!-- An evening, step by step (mirrors the phone) -->
-      <h2 style="margin:0 0 16px;font-size:19px;font-weight:700;letter-spacing:-0.01em;color:${C.ink};">An ordinary evening, handled</h2>
+      <!-- A day, step by step -->
+      <h2 style="margin:0 0 16px;font-size:19px;font-weight:700;letter-spacing:-0.01em;color:${C.ink};">${P.dayTitle}</h2>
       <table cellpadding="0" cellspacing="0">${timeline}
       </table>
     </td>
@@ -1324,7 +1489,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
       <a href="https://area-connector.com" style="display:inline-block;text-decoration:none;">
         <img src="cid:ac-phone" width="320" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:320px;max-width:100%;height:auto;">
       </a>
-      <div style="font-size:12px;color:${C.muted};margin-top:6px;">Live on a member’s phone &middot; AreaMates</div>
+      <div style="font-size:12px;color:${C.muted};margin-top:6px;">Live on a ${P.member}’s phone &middot; AreaMates</div>
     </td>
   </tr></table>
 
@@ -1343,13 +1508,13 @@ const sendPitchEmail = async ({ to, name, title, company, city, preview = false 
 
   <!-- Offer + CTAs -->
   <p style="margin:0 0 6px;font-size:16px;line-height:1.7;color:${C.body};">
-    If you’d like to try it, <strong style="color:${C.ink};">the first month is free</strong> &mdash; every feature, no card, nothing to cancel.
+    ${price.offer.replace(/<strong>/g, `<strong style="color:${C.ink};">`)}
     Setup takes about ten minutes, and I’m happy to do it with you.
   </p>
-  <p style="margin:0 0 22px;font-size:13px;color:${C.muted};">After that, plans start at &#8358;20,000/month.</p>
+  <p style="margin:0 0 22px;font-size:13px;color:${C.muted};">${price.price}</p>
   <table cellpadding="0" cellspacing="0" style="margin:0 0 36px;"><tr>
     <td style="padding:0 10px 10px 0;">
-      <a href="${REGISTER}" style="display:inline-block;background:${C.green};color:#FFFFFF;font-size:15px;font-weight:700;text-decoration:none;padding:13px 22px;border-radius:999px;">Start my free month &rarr;</a>
+      <a href="${REGISTER}" style="display:inline-block;background:${C.green};color:#FFFFFF;font-size:15px;font-weight:700;text-decoration:none;padding:13px 22px;border-radius:999px;">${sector === 'hospital' || (sector === 'school' && /free<\/strong>/.test(price.offer)) ? 'Start free' : 'Start my free month'} &rarr;</a>
     </td>
     <td style="padding:0 0 10px;">
       <a href="https://area-connector.com/contact#book-demo" style="display:inline-block;background:#FFFFFF;color:${C.greenDark};font-size:15px;font-weight:700;text-decoration:none;padding:12px 20px;border-radius:999px;border:1px solid #A7F3D0;">Book a 15-min walkthrough</a>
@@ -2205,6 +2370,7 @@ module.exports = {
   sendPasswordResetRequestEmail,
   generateInvoiceHtml,
   sendPitchEmail,
+  prospectSector,
   sendTemplatedEmail,
   sendTrialEndingEmail,
   sendCampaignEmail,

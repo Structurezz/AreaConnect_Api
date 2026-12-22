@@ -66,6 +66,28 @@ async function sendTemplated(msg) {
   return sendTemplatedEmail(msg);
 }
 
+// What Tunde talks about with each kind of site (Michael, 22 Dec 2026: never
+// the estate email to a school, hotel, hospital, university or factory).
+const SECTOR_TALK = {
+  estate: 'estate: visitor passes and the gate, service charge/levy collection, resident notices, security alerts',
+  school: 'school (primary/secondary): safe pick-ups (who collects which child), visitors at the gate, school fees, parent notices, emergencies. Free for schools up to 300 students. Never say estate, residents or service charge',
+  university: 'university: campus gates, hostel visiting hours, porters and wardens, student ID checks, directions to halls, student notices. Never say estate, residents or service charge',
+  hotel: 'hotel: guest visitors linked to rooms, access ending at check-out, deliveries and vehicles at the gate, staff shifts. Never say estate, residents, dues or service charge',
+  hospital: 'hospital: visiting hours and per-patient visitor limits, the gate (ambulances, deliveries, visitors), staff on duty, emergency alerts. FREE for hospitals. Never say estate, residents, dues or service charge',
+  industrial: 'industrial site/factory: contractor and supplier access with safety inductions, deliveries and vehicles, shifts and roll call, incident alerts. Never say estate, residents, dues or service charge',
+};
+const sectorOf = (p) => require('../emailService').prospectSector(p);
+const sectorTalk = (list) => `What to talk about, by kind of site (STRICT: each email must match that person's kind of site; an estate email to anyone else is a failure):\n${[...new Set(list)].map((k) => `- ${SECTOR_TALK[k]}`).join('\n')}`;
+// The plain fallback when Gemini didn't write a follow-up.
+const SECTOR_LINE = {
+  estate: 'visitor passes, gate security and dues collection',
+  school: 'safe pick-ups, visitors at the gate and school fees',
+  university: 'campus gates, hostel visiting hours and student notices',
+  hotel: 'guest visitors, deliveries at the gate and staff shifts',
+  hospital: 'visiting hours, the gate and staff on duty (free for hospitals)',
+  industrial: 'contractor access, safety inductions, deliveries and shifts',
+};
+
 // ════════════════════════════════════════════════════════════════════
 // Ada: social media manager
 // ════════════════════════════════════════════════════════════════════
@@ -376,11 +398,11 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
         if (!list.length) return { summary: 'No new prospects with an address we can email; Sade\'s next sweep will find more' };
         return {
           summary: `Ready to email ${list.length} new prospect${list.length === 1 ? '' : 's'} the AreaConnector pitch`,
-          approval: { prospects: list.map((p) => ({ id: String(p._id), name: p.name, company: p.company, email: p.email, city: p.city, sector: p.sector || 'estate', ...(isGenericEmail(p.email) ? { sharedOk: true } : {}) })) },
+          approval: { prospects: list.map((p) => ({ id: String(p._id), name: p.name, company: p.company, email: p.email, city: p.city, sector: require('../emailService').prospectSector(p), ...(isGenericEmail(p.email) ? { sharedOk: true } : {}) })) },
         };
       },
       async approve(ctx, task) {
-        const { sendPitchEmail } = require('../emailService');
+        const { sendPitchEmail, prospectSector } = require('../emailService');
         const out = { sent: [], failed: [], skipped: [] };
         const box = await openOutbox();
         for (const p of task.input.prospects || []) {
@@ -389,7 +411,7 @@ Return ONLY JSON: [{"n": number, "email": string, "source": string (url where yo
           const why = box.hold({ id: p.id }, pr.email);
           if (why) { out.skipped.push({ id: p.id, why }); continue; }
           try {
-            const r = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city });
+            const r = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city, sector: prospectSector(pr) });
             if (r?.skipped) { out.skipped.push({ id: p.id, why: 'email is off on the server' }); continue; }
             pr.status = 'contacted'; pr.emailSentAt = new Date(); await pr.save();
             out.sent.push(p.id);
@@ -418,7 +440,9 @@ You are Tunde, AreaConnector's sales lead. ${tunde.expertise}
 You are writing short follow-up emails (signed off later as Michael Orizu, the founder) to people who got our pitch email about a week ago and didn't reply. Each email: 60–100 words, warm and human, Nigerian business English, one specific reason AreaConnector helps THEIR kind of organisation, and one easy ask (a 15-minute demo at ${SITE}/contact or starting the free trial). No pressure, no fake urgency, no invented facts. No sign-off (it's added).
 
 People:
-${due.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company} (${p.type}, ${p.sector || 'estate'} sector, ${p.city || 'Nigeria'})`).join('\n')}
+${due.map((p, i) => `${i + 1}. ${p.name}, ${p.title || 'decision-maker'} at ${p.company} (${p.type}, ${sectorOf(p).toUpperCase()}, ${p.city || 'Nigeria'})`).join('\n')}
+
+${sectorTalk(due.map(sectorOf))}
 
 Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature: 0.8, smart: true, timeoutMs: 120_000 }).catch(() => null);
         }
@@ -426,9 +450,9 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
           const ai = Array.isArray(emails) ? emails.find((e) => e.n === i + 1) : null;
           const first = p.name.split(' ')[0];
           return {
-            id: String(p._id), name: p.name, company: p.company, email: p.email, ...(isGenericEmail(p.email) ? { sharedOk: true } : {}),
+            id: String(p._id), name: p.name, company: p.company, email: p.email, sector: sectorOf(p), ...(isGenericEmail(p.email) ? { sharedOk: true } : {}),
             subject: ai?.subject || `Quick follow-up, ${first}`,
-            text: unsign(ai?.text) || `Hi ${first},\n\nI wrote last week about AreaConnector, the app that handles visitor passes, gate security and dues collection for sites like ${p.company}. I know inboxes get busy, so I'll keep this short.\n\nWould a 15-minute demo be useful? You can pick a time at ${SITE}/contact, or start the 14-day free trial yourself at ${SITE}.`,
+            text: unsign(ai?.text) || `Hi ${first},\n\nI wrote last week about AreaConnector, the app that handles ${SECTOR_LINE[sectorOf(p)]} for places like ${p.company}. I know inboxes get busy, so I'll keep this short.\n\nWould a 15-minute demo be useful? You can pick a time at ${SITE}/contact, or start the 14-day free trial yourself at ${SITE}.`,
           };
         });
         return { summary: `Drafted ${drafts.length} follow-up email${drafts.length === 1 ? '' : 's'} to prospects who didn't reply`, approval: { emails: drafts } };
@@ -988,8 +1012,8 @@ async function emailCandidates(agent, ctx) {
     const isLagos = (p) => /lagos/i.test(p.state || '') || LAGOS_RE.test(p.city || '');
     const ok = rows.filter((p) => realName(p.name) && !isGenericEmail(p.email));
     return ok.filter(isLagos).slice(0, 60).map((p) => ({
-      kind: 'prospect', id: String(p._id), name: p.name, company: p.company, email: p.email,
-      about: `${p.name}${p.title ? `, ${p.title}` : ''} at ${p.company} (${p.type || 'prospect'}, ${p.city || p.state || 'Nigeria'}); ${p.emailSentAt ? `pitched ${new Date(p.emailSentAt).toDateString()}${p.followedUpAt ? `, followed up ${new Date(p.followedUpAt).toDateString()}` : ', no follow-up yet'}, no reply` : 'never emailed'}`,
+      kind: 'prospect', id: String(p._id), name: p.name, company: p.company, email: p.email, sector: sectorOf(p),
+      about: `${p.name}${p.title ? `, ${p.title}` : ''} at ${p.company} (${sectorOf(p).toUpperCase()}, ${p.type || 'prospect'}, ${p.city || p.state || 'Nigeria'}); ${p.emailSentAt ? `pitched ${new Date(p.emailSentAt).toDateString()}${p.followedUpAt ? `, followed up ${new Date(p.followedUpAt).toDateString()}` : ', no follow-up yet'}, no reply` : 'never emailed'}`,
     }));
   }
   // Ngozi: our own customers (every real site with a manager's email).
@@ -1051,7 +1075,7 @@ ${want.length ? `Target these if they're in the list: ${want.join(', ')}\n` : ''
 Who you can email (our real records; you may ONLY pick from this list, by number):
 ${cands.map((c, i) => `${i + 1}. ${c.about}`).join('\n')}
 
-Pick who this job is really for (at most ${room}; the people it fits best; skip anyone it doesn't suit) and write each one their own email, signed later as Michael Orizu, founder (no sign-off yourself).
+${agentKey === 'tunde' ? `${sectorTalk(cands.map((c) => c.sector || 'estate'))}\n\n` : ''}Pick who this job is really for (at most ${room}; the people it fits best; skip anyone it doesn't suit) and write each one their own email, signed later as Michael Orizu, founder (no sign-off yourself).
 Each email: 60–130 words, warm Nigerian business English, opens with something specific to THEM (their site, their company, where they are, what they have or haven't done yet), one clear reason AreaConnector helps them, any offer the job mentions (only offers it states), and one easy next step (a 15-minute demo at ${SITE}/contact, the free trial at ${SITE}, or simply reply). One email per address (if one manager runs several of the sites, one email covering them all). Every email different; no template feel, no placeholders, no invented facts, numbers or customers.
 
 Return ONLY JSON: {"emails": [{"n": number, "subject": string, "text": string}], "note": string (one line: who you picked and why, or why nobody fits)}`, { temperature: 0.7, smart: true, timeoutMs: 120_000 }).catch(() => null);
@@ -1059,7 +1083,7 @@ Return ONLY JSON: {"emails": [{"n": number, "subject": string, "text": string}],
       const emails = (Array.isArray(r?.emails) ? r.emails : []).map((e) => ({ c: cands[Number(e?.n) - 1], e }))
         .filter(({ c, e }) => c && e.subject && e.text && !seen.has(c.email.toLowerCase()) && seen.add(c.email.toLowerCase()))
         .slice(0, room)
-        .map(({ c, e }) => ({ id: c.id, kind: c.kind, name: c.name, company: c.company, site: c.site, email: c.email, subject: String(e.subject).slice(0, 120), text: unsign(e.text) }));
+        .map(({ c, e }) => ({ id: c.id, kind: c.kind, name: c.name, company: c.company, site: c.site, email: c.email, ...(c.sector ? { sector: c.sector } : {}), subject: String(e.subject).slice(0, 120), text: unsign(e.text) }));
       if (!emails.length) return { summary: `Wrote nothing: ${(vet(r?.note) || 'nobody on our records fits this brief').slice(0, 200)}` };
       return { summary: `Wrote ${emails.length} email${emails.length === 1 ? '' : 's'}: ${brief.slice(0, 120)}`, approval: { emails, note: vet(r?.note).slice(0, 300) } };
     },
