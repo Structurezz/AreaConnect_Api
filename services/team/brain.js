@@ -212,8 +212,9 @@ async function leadText() {
   const [ms, card] = await Promise.all(['team.milestones', 'team.scorecard'].map((key) => AppConfig.findOne({ key }).lean().then((d) => d?.value || null)));
   const parts = [];
   if (ms?.items?.length) parts.push(`THIS WEEK'S MILESTONES, set by Bayo (week of ${ms.week}); everything you do should move one of these:\n${ms.items.map((m) => `- ${m.title} (owner ${m.owner}; from ${m.baseline} to ${m.target})${m.status ? ` [${m.status}]` : ''}`).join('\n')}`);
+  parts.push((await require('./ranks').ranksText().catch(() => '')).trim());
   if (card?.agents) parts.push(`BAYO'S LATEST SCORECARD (${String(card.at).slice(0, 10)}): ${Object.entries(card.agents).map(([k, v]) => `${k} ${v.grade}${v.strikes ? ` (${v.strikes} strike${v.strikes === 1 ? '' : 's'} this week)` : ''}: ${v.note}`).join(' | ')}`);
-  return parts.length ? `${parts.join('\n\n')}\n\n` : '';
+  return parts.filter(Boolean).length ? `${parts.filter(Boolean).join('\n\n')}\n\n` : '';
 }
 
 // What the team has promised Michael and not delivered yet: decisions from

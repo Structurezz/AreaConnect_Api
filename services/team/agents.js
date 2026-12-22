@@ -839,7 +839,7 @@ Yesterday's scorecard: ${JSON.stringify(prev?.agents || {}).slice(0, 1200)}
 What each agent did (scheduled jobs and [agreed] tasks, with their results):
 ${AGENTS.filter((x) => x.key !== 'bayo').map((x) => `${x.name} (${x.key}, ${x.role}):\n${(per[x.key] || ['nothing']).slice(0, 14).map((l) => `  - ${l}`).join('\n')}`).join('\n')}
 
-Grade A–E on outcomes, not activity: did their work move a milestone or bring Lagos estates closer to paying; did they DO what they promised (an [agreed] task that ended in a report instead of the thing itself counts as not done); quality and honesty; no duplicates or spam. Be blunt and specific, one sentence each, by name. For any D or E give the one fix they must do next (only from these jobs, with full inputs). Also say how each milestone is tracking.
+Grade A–E on outcomes, not activity. Michael's rule: work is only complete when it brings sign-ups, so nobody gets an A or B without sign-ups credited to them today (see RANKS). Also: did their work move a milestone or bring Lagos estates closer to paying; did they DO what they promised (an [agreed] task that ended in a report instead of the thing itself counts as not done); quality and honesty; no duplicates or spam. Be blunt and specific, one sentence each, by name. For any D or E give the one fix they must do next (only from these jobs, with full inputs). Also say how each milestone is tracking.
 ${assignableList()}
 Return ONLY JSON: {"agents": {"<key>": {"grade": "A"|"B"|"C"|"D"|"E", "note": string}}, "fixes": [{"agent": string, "job": string, "title": string, "input": object}], "milestones": [{"title": string, "status": "on track"|"behind"|"hit"}], "say": string (one blunt line to Michael)}`, { temperature: 0.3, smart: true, timeoutMs: 120_000 }).catch(() => null);
         if (!r?.agents) return { summary: 'Couldn\'t grade the team this time' };
@@ -1121,7 +1121,8 @@ ngozi.jobs.push(sendEmailsJob('ngozi'));
 const { funmi } = require('./qa');
 const { chidi } = require('./marketing');
 const { sade } = require('./sade');
-const AGENTS = [bayo, chidi, ada, tunde, sade, kemi, ngozi, funmi];
+const { emeka } = require('./ranks');
+const AGENTS = [bayo, emeka, chidi, ada, tunde, sade, kemi, ngozi, funmi];
 
 // Sub-agents: which of its lead's jobs each may run, and how its focus (plain
 // words) becomes that job's input.
@@ -1233,7 +1234,7 @@ function settle(moves, depth = 0, max = 3) {
 // Turn AI-proposed moves into tasks, keeping only real agents and jobs, and
 // never queueing a job that's already queued, running or waiting for a yes.
 const MANY = new Set(['write-article']);
-const HANDOFF_CAP = { milestones: 1, scorecard: 1, 'brief-team': 1, 'posting-rules': 1, 'agreed-task': 4, 'send-emails': 4, 'social-post': 2, 'trend-post': 1, 'write-article': 8, 'seo-plan': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
+const HANDOFF_CAP = { standing: 1, milestones: 1, scorecard: 1, 'brief-team': 1, 'posting-rules': 1, 'agreed-task': 4, 'send-emails': 4, 'social-post': 2, 'trend-post': 1, 'write-article': 8, 'seo-plan': 1, prospects: 3, 'direct-emails': 2, health: 1, 'qa-audit': 1 };
 async function handoffs(ctx, moves, from) {
   const made = [];
   for (const mv of (Array.isArray(moves) ? moves : []).slice(0, 6)) {

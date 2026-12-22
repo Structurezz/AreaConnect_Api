@@ -296,7 +296,9 @@ Return ONLY JSON: [{"n": number, "subject": string, "text": string, "drop": bool
 // follow-ons stop at depth 2 so the team can't chase its own tail.
 async function reportToBayo(task) {
   const who = byKey[task.agent]?.name || task.agent;
-  const text = task.status === 'done' ? `Bayo, I'm done: ${task.title}${task.summary ? `. ${task.summary}` : ''}` : `Bayo, I couldn't finish: ${task.title} (${task.error || 'failed'})`;
+  // Michael: nothing is complete until it brings sign-ups (ranks.js).
+  const signups = task.status === 'done' ? await require('./ranks').signupLine().catch(() => '') : '';
+  const text = task.status === 'done' ? `Bayo, I finished: ${task.title}${task.summary ? `. ${task.summary}` : ''}${signups ? ` (${signups})` : ''}` : `Bayo, I couldn't finish: ${task.title} (${task.error || 'failed'})`;
   emit('agent-done', { agent: task.agent, name: who, text, ok: task.status === 'done', task: String(task._id) });
   if (task.agent === 'bayo' || settings.paused?.bayo) return;
   const depth = Number(task.input?.depth) || 0;

@@ -30,6 +30,7 @@ const VOICES = {
   ngozi: 'Sulafat',
   funmi: 'Despina',
   sade: 'Autonoe',
+  emeka: 'Fenrir',
 };
 
 // Recently made audio, so a line is generated once (prewarm, then the browser
