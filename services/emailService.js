@@ -1187,24 +1187,31 @@ const sendCompGiftEmail = async ({
 };
 
 // Inline images for the pitch email (CID attachments — no hosting needed).
-// areamates-phone.gif is a recording of the landing page hero iPhone animation.
+// areamates-phone.gif is a recording of the landing page hero iPhone (the
+// estate pitch); sector-<type>.gif are recordings of the landing SectorPhone
+// for each other kind of site (ads.html?phone=sector-<type>), so a school
+// sees the school app, a hospital the hospital app.
 const PITCH_ASSET_DIR = require('path').join(__dirname, '../assets/email');
-let pitchAssets;
-const getPitchAssets = () => {
-  if (!pitchAssets) {
+const pitchAssets = {};
+const PHONE_GIF = (sector) => (sector && sector !== 'estate' && require('fs').existsSync(require('path').join(PITCH_ASSET_DIR, `sector-${sector}.gif`)) ? `sector-${sector}.gif` : 'areamates-phone.gif');
+const getPitchAssets = (sector = 'estate') => {
+  const gif = PHONE_GIF(sector);
+  if (!pitchAssets[gif]) {
     const fs = require('fs');
     const file = (filename, contentId) => ({
       filename, contentId,
       content: fs.readFileSync(require('path').join(PITCH_ASSET_DIR, filename)),
     });
-    pitchAssets = [
+    pitchAssets[gif] = [
       file('logo.png', 'ac-logo'),
-      file('areamates-phone.gif', 'ac-phone'),
+      file(gif, 'ac-phone'),
       file('michael.png', 'ac-michael'),
     ];
   }
-  return pitchAssets;
+  return pitchAssets[gif];
 };
+// The sector recordings are a tall full phone; the estate one is cropped.
+const phoneWidth = (sector, estateWidth) => (PHONE_GIF(sector) === 'areamates-phone.gif' ? estateWidth : 260);
 
 // preview: true returns the message ({ subject, html, attachments… }) without
 // sending it, for admin → AI team's email previews.
@@ -1445,7 +1452,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSecto
     reply_to: REPLY_TO,
     to,
     subject: P.subject(company || 'your site'),
-    attachments: getPitchAssets(),
+    attachments: getPitchAssets(sector),
     html: `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light">
@@ -1487,7 +1494,7 @@ const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSecto
     </td>
     <td class="stack phone-col" width="320" valign="top" style="width:320px;padding:0;">
       <a href="https://area-connector.com" style="display:inline-block;text-decoration:none;">
-        <img src="cid:ac-phone" width="320" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:320px;max-width:100%;height:auto;">
+        <img src="cid:ac-phone" width="${phoneWidth(sector, 320)}" alt="AreaMates app for ${org}: visitor passes updating live as guests arrive" style="display:block;border:0;width:${phoneWidth(sector, 320)}px;max-width:100%;height:auto;">
       </a>
       <div style="font-size:12px;color:${C.muted};margin-top:6px;">Live on a ${P.member}’s phone &middot; AreaMates</div>
     </td>
@@ -1555,7 +1562,8 @@ const sendPitchEmail = async ({ to, name, title, company, city, sector: rawSecto
 // person, in the same look as the pitch (logo, the live AreaMates phone GIF,
 // the two buttons, Michael's photo and sign-off, the quiet opt-out).
 // preview: true returns the message without sending it.
-const sendTemplatedEmail = async ({ to, name, company, subject, text, preview = false }) => {
+const sendTemplatedEmail = async ({ to, name, company, subject, text, sector: rawSector, preview = false }) => {
+  const sector = require('../utils/siteTypes').normType(rawSector);
   if (!process.env.RESEND_API_KEY && !preview) return { skipped: true };
   const REPLY_TO = 'michael@area-connector.com';
   const REGISTER = 'https://manager.area-connector.com/register';
@@ -1567,7 +1575,7 @@ const sendTemplatedEmail = async ({ to, name, company, subject, text, preview = 
     `<p style="margin:0 0 14px;font-size:16px;line-height:1.7;color:${C.body};">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('');
   const message = {
     from: FROM(), reply_to: REPLY_TO, to, subject,
-    attachments: getPitchAssets(),
+    attachments: getPitchAssets(sector),
     html: `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light">
@@ -1587,7 +1595,7 @@ const sendTemplatedEmail = async ({ to, name, company, subject, text, preview = 
     </td>
     <td class="stack phone-col" width="300" valign="top" style="width:300px;padding:0;">
       <a href="https://area-connector.com" style="display:inline-block;text-decoration:none;">
-        <img src="cid:ac-phone" width="300" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:300px;max-width:100%;height:auto;">
+        <img src="cid:ac-phone" width="${phoneWidth(sector, 300)}" alt="AreaMates app: visitor passes updating live as guests arrive" style="display:block;border:0;width:${phoneWidth(sector, 300)}px;max-width:100%;height:auto;">
       </a>
       <div style="font-size:12px;color:${C.muted};margin-top:6px;">Live on a member’s phone &middot; AreaMates</div>
     </td>

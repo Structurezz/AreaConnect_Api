@@ -317,7 +317,7 @@ router.get('/emails/preview', async (req, res) => {
       msg = await sendPitchEmail({ to: pr.email, name: pr.name, title: pr.title, company: pr.company, city: pr.city, sector: require('../services/emailService').prospectSector(pr), preview: true });
     } else if (t.agent === 'tunde') {
       // Follow-ups and agreed emails to prospects: the pitch template.
-      msg = await require('../services/emailService').sendTemplatedEmail({ to: e.email, name: e.name, company: e.company, subject: e.subject, text: e.text, preview: true });
+      msg = await require('../services/emailService').sendTemplatedEmail({ to: e.email, name: e.name, company: e.company, subject: e.subject, text: e.text, sector: e.sector, preview: true });
     } else {
       msg = require('../services/team/agents').buildPersonal({ to: e.email, subject: e.subject, text: e.text });
     }

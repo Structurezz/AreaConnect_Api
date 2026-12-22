@@ -467,7 +467,7 @@ Return JSON: [{"n": number, "subject": string, "text": string}]`, { temperature:
           const why = box.hold(e, pr.email);
           if (why) { out.skipped.push({ id: e.id, why }); continue; }
           try {
-            await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text });
+            await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text, sector: sectorOf(pr) });
             pr.followedUpAt = new Date(); await pr.save();
             out.sent.push(e.id);
           } catch (err) { out.failed.push({ id: e.id, error: err.message }); console.warn('[team] follow-up to', pr.email, err.message); }
@@ -1098,7 +1098,7 @@ Return ONLY JSON: {"emails": [{"n": number, "subject": string, "text": string}],
             if (!pr || ['bounced', 'undeliverable', 'no_domain', 'sample'].includes(pr.emailStatus) || ['converted', 'declined'].includes(pr.status)) { out.skipped.push({ id: e.id, why: 'no longer someone to email' }); continue; }
             const why = box.hold(e, pr.email);
             if (why) { out.skipped.push({ id: e.id, why }); continue; }
-            await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text });
+            await sendTemplated({ to: pr.email, name: pr.name, company: pr.company, subject: e.subject, text: e.text, sector: sectorOf(pr) });
             if (!pr.emailSentAt) Object.assign(pr, { emailSentAt: new Date(), status: 'contacted' });
             else pr.followedUpAt = new Date();
             await pr.save();
