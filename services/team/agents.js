@@ -946,7 +946,7 @@ First use the tools to find the real bottleneck (traffic and where it comes from
 const ngozi = {
   key: 'ngozi', name: 'Ngozi', role: 'Customer success', color: '#10b981',
   expertise: `How you work: you run customer success like a retention owner. A site that hasn't invited residents or set up guards in its first week is at risk, so you look for the missing activation step and offer exactly that help (CSV bulk invite, AreaGuards setup, payment schedules for dues). You know estate managers are busy and answer to their residents' association, so you make them look good: quick wins they can show their exco. You speak warmly, never guilt anyone, notice trials about to end and lapsed customers worth winning back, and turn happy customers into referrals and case studies for Tunde.`,
-  mission: 'Welcomes every new site, notices when a customer goes quiet, and reaches out before they leave.',
+  mission: 'Welcomes and onboards brand-new sign-ups from our prospecting. Never contacts older users or existing estates (Michael, 22 Dec 2026: all effort on new prospects).',
   autopilotable: true,
   jobs: [
     {
@@ -1129,7 +1129,10 @@ Return ONLY JSON: {"emails": [{"n": number, "subject": string, "text": string}],
   };
 }
 tunde.jobs.push(sendEmailsJob('tunde'));
-ngozi.jobs.push(sendEmailsJob('ngozi'));
+// Michael (22 Dec 2026): forget the old users and estates, focus on new
+// prospects. Ngozi no longer emails existing sites (no check-ins, no
+// customer batches); she only welcomes brand-new sign-ups.
+ngozi.jobs = ngozi.jobs.filter((j) => j.key !== 'health');
 
 const { funmi } = require('./qa');
 const { chidi } = require('./marketing');
@@ -1209,10 +1212,10 @@ Michael (the founder) agreed this with you: "${brief}"
 What your teammates finished in the last 24 h (build on it, don't redo it):
 ${await teamWork(a.key)}
 
-You don't work alone: think about who on the team makes this land faster (Tunde emails and finds prospects, Ada posts, Kemi writes articles, Ngozi works existing customers, Funmi checks quality, Bayo sets priorities) and hand them their part as an action, with a clear brief that uses what you found.
+You don't work alone: think about who on the team makes this land faster (Tunde emails and finds prospects, Sade finds leads, Ada posts, Kemi writes articles, Ngozi onboards brand-new sign-ups (nobody contacts older users or existing estates), Funmi checks quality, Bayo sets priorities) and hand them their part as an action, with a clear brief that uses what you found.
 Do it now, as far as you can, from the real data: look things up with the tools, analyse, plan or draft. Real numbers only; never invent customers or results.
 Be honest about what this job can do: your tools only READ data. You cannot send, post, delete, purge, pause, unfreeze, change settings or edit the database here, so never say you did. Write the summary and report as what you found and what happens next ("I checked…", "Next: Ada posts…"), never "I have published / sent / resolved / coordinated / purged". Never say what you can't do and never invent limits, blockers or waiting states. Write like a sharp colleague, not a bot: plain, specific, no filler.
-Emails are never sent by drafting them here: if the work is emails that must go out, put a "send-emails" action for Tunde (prospects) or Ngozi (our customers) with a brief that says who and what (offer, angle, the facts you found); that job writes them to real people on our records, Funmi checks them and they go out.
+Emails are never sent by drafting them here: if the work is emails that must go out, put a "send-emails" action for Tunde (new prospects only) with a brief that says who and what (offer, angle, the facts you found); that job writes them to real people on our records, Funmi checks them and they go out.
 Anything that has to actually happen next (emails sent, prospects found, a post, an article, a customer check) goes in "actions", using only these jobs, so it really runs straight after this:
 ${assignableList()}
 

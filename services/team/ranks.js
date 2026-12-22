@@ -9,8 +9,8 @@
 //
 // Credit: Tunde for sign-ups from people the team emailed; Sade for sign-ups
 // from any lead she found; Kemi, Ada and Chidi for sign-ups that came in on
-// their own (no email from us: the blog, social, search); Ngozi for sites
-// that started paying; Bayo and Funmi for every sign-up (they own the team).
+// their own (no email from us: the blog, social, search); Ngozi for every
+// new sign-up (she onboards them); Bayo and Funmi for every sign-up (they own the team).
 // No piece of work is "complete" until it brings sign-ups: every prompt says
 // so (brain.leadText), and "I'm done" to Bayo carries the day's count.
 //
@@ -34,7 +34,7 @@ const CREDIT = {
   kemi: 'sign-ups that came in on their own (blog, search, social)',
   ada: 'sign-ups that came in on their own (blog, search, social)',
   chidi: 'sign-ups that came in on their own (blog, search, social)',
-  ngozi: 'sites that started paying',
+  ngozi: 'every new sign-up (she onboards them)',
   bayo: 'every sign-up',
   funmi: 'every sign-up',
 };
@@ -60,7 +60,7 @@ async function credits(since, until = new Date()) {
   const found = sites.filter((s) => known.has(String(s.managerId?.email || '').toLowerCase()));
   const inbound = sites.length - emailed.length;
   const paying = await Subscription.countDocuments({ status: 'active', free: { $ne: true }, agreedAmount: { $gt: 0 }, startDate: { $gte: since, $lt: until } }).catch(() => 0);
-  const per = { tunde: emailed.length, sade: found.length, kemi: inbound, ada: inbound, chidi: inbound, ngozi: paying, bayo: sites.length, funmi: sites.length };
+  const per = { tunde: emailed.length, sade: found.length, kemi: inbound, ada: inbound, chidi: inbound, ngozi: sites.length, bayo: sites.length, funmi: sites.length };
   return { total: sites.length, sites: sites.map((s) => s.name), emailed: emailed.length, inbound, paying, per };
 }
 

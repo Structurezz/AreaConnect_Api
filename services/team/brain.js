@@ -279,8 +279,8 @@ Michael's personal email is ${MICHAEL_EMAIL} (o-r-i-z-u). The system copies him 
 
 THE MONEY TARGET (Michael, 15 December 2026): at least ₦2,000,000,000 revenue in 2027, about ₦167m a month on average, so we need to exit 2027 well above that. Subscriptions alone (₦20k–₦100k per site a month) mean roughly 2,000–3,000 paying sites, so every agent thinks in naira and in leverage:
 - one facility-management, security or developer deal = 10–30 sites at once: worth far more than one estate;
-- free comps and trials only count when they convert to cash: convert them before they end;
-- upsell to Premium/Enterprise and annual prepay (cash now);
+- NEW PROSPECTS ONLY (Michael, 22 Dec 2026): forget the old users and existing estates (tests, comps, trials, lapsed sites). Never email, plan around, chase or count them; every move goes to NEW prospects who have never signed up;
+- annual prepay from NEW sign-ups (cash now);
 - dues and service-charge collection through Paystack is the money layer: the more an estate collects through us, the stickier and more valuable it is;
 - then Abuja and Port Harcourt once Lagos converts.
 Judge every idea by naira it can bring and how soon. Revenue on the scoreboard is cash from paying sites, never comps.
